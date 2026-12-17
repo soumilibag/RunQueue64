@@ -12,6 +12,7 @@ rounds = int(os.environ.get("RQ_STRESS", "0"))
 
 
 def cases():
+    yield b"he\x83lp", b"jobs 1..8"
     yield b"help", b"jobs 1..8"
     yield b"break", b"Breakpoint resumed at 0x"
     yield b"priority", b"  priority"
@@ -69,6 +70,8 @@ with subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIP
             vm.stdin.flush()
             output = prompt(vm)
             assert expected in output and b"failed" not in output.lower(), (command, output)
+            if command == b"log":
+                assert b"Scheduler capture refreshed" not in output, output
             if expected == b"resources reclaimed":
                 size = int(command.split()[1])
                 assert f"{size} exited, {3 * size} sleeps".encode() in output
