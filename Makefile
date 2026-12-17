@@ -93,3 +93,17 @@ stress: all
 	RQ_STRESS=16 $(MAKE) test ram=256M
 	RQ_STRESS=16 $(MAKE) test-uefi ram=128M
 	RQ_STRESS=16 $(MAKE) test-uefi ram=512M
+
+version := $(strip $(file <VERSION))
+bundle := build/release/runqueue64-$(version)
+.PHONY: package
+package: all VERSION
+	mkdir -p $(bundle)
+	cp build/runqueue64.iso $(bundle)/runqueue64.iso
+	cp build/kernel.elf $(bundle)/kernel.elf
+	cp build/limine/LICENSE $(bundle)/LIMINE-LICENSE
+	cp docs/release.md $(bundle)/README.md
+	cp VERSION $(bundle)/
+	cd $(bundle) && sha256sum runqueue64.iso kernel.elf VERSION README.md LIMINE-LICENSE > SHA256SUMS
+	cd $(bundle) && sha256sum --check SHA256SUMS
+	cd build/release && tar -czf runqueue64-$(version).tar.gz runqueue64-$(version)

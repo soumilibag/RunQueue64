@@ -69,6 +69,9 @@ wake-ups. [Reproduce the comparison and examine the limits](docs/benchmarks.md).
 
 ## Verification
 
+Run `make package` to create `build/release/runqueue64-0.1.0.tar.gz` with
+the bootable ISO, matching debug ELF, checksums and [run instructions](docs/release.md).
+
 ```sh
 make test                # Host checks and BIOS console session
 make test-uefi           # Same console checks with OVMF
