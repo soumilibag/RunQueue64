@@ -32,6 +32,8 @@ def cases():
         if i >= 2:
             yield f"jobs {(i - 2) % 8 + 1}".encode(), b"resources reclaimed"
         yield b"sync", b"handoff verified"
+        yield b"isolate", b"client fault contained | server exited"
+        yield b"log", b"Ring 3 IPC completed"
         yield b"heap", b"16384 bytes free"
         yield b"pages", b"64 pages verified"
         yield b"latency", b"simulated ticks"

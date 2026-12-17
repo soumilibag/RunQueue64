@@ -22,11 +22,12 @@ bool equal(const char* a, const char* b) {
 
 
 void execute(const char* cmd) {
-    if (equal(cmd, "help")) print("home compare console log stack break mem pages heap jobs 1..8\nsync latency bench trace priority mlfq halt\n");
+    if (equal(cmd, "help")) print("home compare console log stack break isolate mem pages heap jobs 1..8\nsync latency bench trace priority mlfq halt\n");
     else if (equal(cmd, "break")) asm volatile("int3" ::: "memory");
     else if (equal(cmd, "priority")) capture(Policy::priority, true, false);
     else if (equal(cmd, "mlfq")) capture(Policy::mlfq, true, false);
     else if (equal(cmd, "stack")) stack_trace(Word(__builtin_frame_address(0)));
+    else if (equal(cmd, "isolate")) isolate();
     else if (equal(cmd, "log")) show_log();
     else if (equal(cmd, "home")) screen::view(0);
     else if (equal(cmd, "compare")) screen::view(1);

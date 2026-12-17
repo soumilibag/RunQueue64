@@ -22,6 +22,7 @@ extern "C" Word* dispatch(Word* frame) {
         return frame;
     }
     if (frame[15] == 1) out(0x20, 0x20);
+    if (users::running) return users::trap(frame);
     if (jobs.running) return jobs.schedule(frame);
     if (frame[15] == 0) {
         shell = frame;
