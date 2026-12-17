@@ -1,4 +1,4 @@
-#include "../kernel/heap.hpp"
+#include "../kernel/memory/heap.hpp"
 #include <cassert>
 #include <random>
 #include <cstring>

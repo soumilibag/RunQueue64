@@ -1,7 +1,8 @@
+.DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
 rev := aad3edd370955449717a334f0289dee10e2c5f01
 sha := 9c23ca261778cbe015041c02220ce26f45e05f38fe3e0c9913be71961f9023e5
-flags := -std=c++20 -Wall -Wextra -Werror -O2 -g -ffreestanding -fno-exceptions \
+flags := -Ikernel -fno-omit-frame-pointer -fno-optimize-sibling-calls -std=c++20 -Wall -Wextra -Werror -O2 -g -ffreestanding -fno-exceptions \
          -fno-rtti -fno-stack-protector -fno-pie -mno-red-zone -mcmodel=kernel \
          -mgeneral-regs-only -Ibuild/limine
 ram ?= 128M
@@ -12,15 +13,28 @@ all: build/runqueue64.iso
 
 build/limine/ready: Makefile
 	mkdir -p build/limine
-	curl -fLsS --retry 2 https://codeload.github.com/limine-bootloader/limine/tar.gz/$(rev) -o build/boot.tar.gz
+	echo "$(sha)  build/boot.tar.gz" | sha256sum --status -c - 2>/dev/null || curl -fLsS --retry 2 https://codeload.github.com/limine-bootloader/limine/tar.gz/$(rev) -o build/boot.tar.gz
 	echo "$(sha)  build/boot.tar.gz" | sha256sum -c -
 	tar -xzf build/boot.tar.gz --strip-components=1 -C build/limine
 	touch $@
 
-build/kernel.elf: kernel/main.cpp kernel/switch.S $(wildcard kernel/*.hpp) kernel.ld Makefile build/limine/ready
-	$(CXX) $(flags) -c kernel/main.cpp -o build/main.o
-	$(CC) -c kernel/switch.S -o build/switch.o
-	ld -nostdlib -T kernel.ld build/main.o build/switch.o -o $@
+sources := $(wildcard kernel/*.cpp kernel/*/*.cpp kernel/*/*.S)
+objects := $(patsubst %.cpp,build/%.o,$(patsubst %.S,build/%.o,$(sources)))
+-include $(objects:.o=.d)
+
+build/%.o: %.cpp Makefile build/limine/ready
+	mkdir -p $(@D)
+	$(CXX) $(flags) -MMD -MP -c $< -o $@
+
+build/%.o: %.S Makefile
+	mkdir -p $(@D)
+	$(CC) -c $< -o $@
+
+build/kernel.elf: $(objects) kernel.ld tools/symbols.py
+	ld -nostdlib -T kernel.ld $(objects) -o build/layout.elf
+	nm -n -C build/layout.elf | python3 tools/symbols.py > build/symbols.S
+	$(CC) -c build/symbols.S -o build/symbols.o
+	ld -nostdlib -T kernel.ld $(objects) build/symbols.o -o $@
 
 build/runqueue64.iso: build/kernel.elf limine.conf
 	mkdir -p build/iso
@@ -30,13 +44,17 @@ build/runqueue64.iso: build/kernel.elf limine.conf
 run: all
 	$(qemu) || test $$? -eq 33
 
+.PHONY: gui
+gui: all
+	$(subst -display none,-display gtk,$(qemu)) || test $$? -eq 33
+
 .PHONY: test-policy
 test-policy: all
 	$(CXX) -std=c++20 -Wall -Wextra -Werror tests/policy.cpp -o build/test-policy
 	./build/test-policy
 	$(CXX) -std=c++20 -Wall -Wextra -Werror tests/heap.cpp -o build/test-heap
 	./build/test-heap
-	$(CXX) -std=c++20 -Ibuild/limine tests/pages.cpp -o build/test-pages
+	$(CXX) -std=c++20 -Ibuild/limine -Wall -Wextra -Werror tests/pages.cpp -o build/test-pages
 	./build/test-pages
 
 test: test-policy
@@ -51,12 +69,14 @@ test-uefi: all
 
 .PHONY: stress sanitize
 sanflags := -std=c++20 -Wall -Wextra -Werror -g -O2 -fsanitize=address,undefined -fno-sanitize-recover=all
-sanitize:
+sanitize: build/limine/ready
 	mkdir -p build
 	$(CXX) $(sanflags) tests/heap.cpp -o build/heap-sanitized
 	./build/heap-sanitized
 	$(CXX) $(sanflags) tests/policy.cpp -o build/policy-sanitized
 	./build/policy-sanitized
+	$(CXX) $(sanflags) -Ibuild/limine tests/pages.cpp -o build/pages-sanitized
+	./build/pages-sanitized
 
 stress: all
 	RQ_STRESS=16 $(MAKE) test ram=64M

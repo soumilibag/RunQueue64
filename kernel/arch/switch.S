@@ -14,6 +14,10 @@ install_tables:
     ret
 
 .global launch, timer, block_task, exit_task, park_task
+.global user_call
+user_call:
+    pushq $5
+    jmp save
 park_task:
     pushq $4
     jmp save
@@ -91,10 +95,35 @@ faults:
     .set n,n+1
 .endr
 panic_entry:
+    # Fault frames carry a vector and error word before RIP, CS and flags.
+    testb $3, 24(%rsp)
+    jz kernel_fault
+    shlq $8, 8(%rsp)
+    push %rax
+    mov 8(%rsp), %rax
+    or %rax, 16(%rsp)
+    pop %rax
+    add $8, %rsp
+    shlq $8, (%rsp)
+    orq $6, (%rsp)
+    jmp save
+kernel_fault:
+    cmpq $3, (%rsp)
+    jne fatal
+    # INT3 saves the address of the following instruction.
+    add $8, %rsp
+    movq $7, (%rsp)
+    jmp save
+fatal:
     cld
-    mov (%rsp), %rdi
-    mov 8(%rsp), %rsi
-    mov 16(%rsp), %rdx
+    push %rax
+    push %rbx
+    push %rcx
+    push %rdx
+    push %rdi
+    push %rsi
+    push %rbp
+    mov %rsp, %rdi
     and $-16, %rsp
     call panic
 .section .note.GNU-stack,"",@progbits

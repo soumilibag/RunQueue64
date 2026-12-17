@@ -1,5 +1,5 @@
-#include "../kernel/policy.hpp"
-#include "../kernel/latency.hpp"
+#include "../kernel/scheduler/policy.hpp"
+#include "../kernel/scheduler/latency.hpp"
 #include <cassert>
 #include <algorithm>
 #include <random>

@@ -1,0 +1,62 @@
+#include "kernel.hpp"
+#include "pipeline.hpp"
+bool run_four(void (*entry)(unsigned)) {
+    unsigned before = heap.available();
+    unsigned count = 0;
+    while (count < 4 && jobs.spawn(heap, pages, entry)) ++count;
+    bool completed = count == 4 && jobs.run();
+    return jobs.reap(heap, pages) && completed && heap.available() == before;
+}
+
+struct LockTest {
+    Mutex lock;
+    Semaphore ready{0};
+    unsigned acquired = 0, arrivals = 0;
+    unsigned order[3]{};
+    bool valid = true;
+};
+constinit LockTest lock_test{};
+constinit Pipeline pipeline(1);
+
+void contend(unsigned id) {
+    auto& test = lock_test;
+    if (id == 0) {
+        if (!test.lock.lock(jobs) || test.lock.lock(jobs)) return;
+        for (unsigned i = 0; i < 3; ++i) test.ready.signal(jobs);
+        // Keep ownership until all three contenders have actually parked.
+        // A fixed delay can expire early on a heavily loaded host.
+        while (test.arrivals < 3) Jobs::sleep(1);
+    } else {
+        test.ready.wait(jobs);
+        // Make the recorded arrival order identical to the enqueue order.
+        InterruptGuard guard;
+        test.order[test.arrivals++] = id;
+        if (test.lock.unlock(jobs) || !test.lock.lock(jobs) ||
+            !test.acquired || test.order[test.acquired - 1] != id) {
+            test.valid = false;
+            return;
+        }
+    }
+    ++test.acquired;
+    if (!test.lock.unlock(jobs)) test.valid = false;
+}
+
+void sync_test() {
+    // The interrupt dispatch path changes stacks. Keep the shared workload
+    // in kernel storage and reset it only after the last batch is reaped.
+    auto& test = *new (&lock_test) LockTest{};
+    bool ok = run_four(contend);
+    if (!ok || !test.valid || test.acquired != 4 || test.lock.waits() != 3) {
+        print("Mutex check failed\n");
+        return;
+    }
+    print("Mutex ownership and handoff verified\n");
+    for (unsigned slots = 1; slots <= 8; slots *= 8) {
+        auto& batch = *new (&pipeline) Pipeline(slots);
+        ok = run_four([](unsigned id) { pipeline.work(jobs, id); });
+        print("capacity="); number(slots);
+        print(" full_waits="); number(batch.full_waits());
+        print(" empty_waits="); number(batch.empty_waits());
+        print(ok && batch.passed() ? " verified=1000\n" : " failed\n");
+    }
+}

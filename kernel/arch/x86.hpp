@@ -23,11 +23,27 @@ struct [[gnu::packed]] Gate {
 };
 static_assert(sizeof(Gate) == 16);
 extern "C" void install_tables(const Descriptor*, const Descriptor*);
-extern "C" void timer(), launch(), block_task(), exit_task(), park_task();
+extern "C" void timer(), launch(), block_task(), exit_task(), park_task(), user_call();
 extern "C" void (*faults[])();
 
 inline void init() {
-    static const uint64_t gdt[] = {0, 0x00af9b000000ffff, 0x00cf93000000ffff};
+    // Long-mode TSS with one ring-zero stack and no I/O permission bitmap.
+    struct [[gnu::packed]] Tss {
+        uint32_t reserved;
+        uint64_t rsp0;
+        uint8_t rest[90];
+        uint16_t io;
+    };
+    static_assert(sizeof(Tss) == 104);
+    static Tss tss{};
+    alignas(16) static uint8_t trap_stack[16384];
+    tss.rsp0 = uintptr_t(trap_stack + sizeof(trap_stack));
+    tss.io = sizeof(tss);
+    static uint64_t gdt[] = {0, 0x00af9b000000ffff, 0x00cf93000000ffff,
+                             0x00cff3000000ffff, 0x00affb000000ffff, 0, 0};
+    auto base = uintptr_t(&tss);
+    gdt[5] = 103 | ((base & 0xffffff) << 16) | (0x89ul << 40) | ((base & 0xff000000) << 32);
+    gdt[6] = base >> 32;
     static Gate idt[256];
     auto gate = [](unsigned i, void (*handler)()) {
         auto addr = reinterpret_cast<uintptr_t>(handler);
@@ -39,8 +55,11 @@ inline void init() {
     gate(49, block_task);
     gate(50, exit_task);
     gate(51, park_task);
+    gate(52, user_call);
+    idt[52].flags = 0xee;
     Descriptor gd{sizeof(gdt)-1, uintptr_t(gdt)}, id{sizeof(idt)-1, uintptr_t(idt)};
     install_tables(&gd, &id);
+    asm volatile("ltr %0" :: "r"(uint16_t(40)) : "memory");
 
     // Reserve vectors 0..31 for CPU faults. Only IRQ0 may reach this CPU.
     out(0x20, 0x11); out(0xa0, 0x11);

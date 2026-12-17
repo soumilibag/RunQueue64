@@ -13,6 +13,11 @@ rounds = int(os.environ.get("RQ_STRESS", "0"))
 
 def cases():
     yield b"help", b"jobs 1..8"
+    yield b"break", b"Breakpoint resumed at 0x"
+    yield b"priority", b"  priority"
+    yield b"mlfq", b"  feedback"
+    yield b"stack", b"shell_loop"
+    yield b"log", b"Physical memory regions indexed"
     yield b"mem", b"KiB usable"
     yield b"pages", b"64 pages verified"
     for invalid in (b"", b"0", b"9", b"11", b"1x", b"-1"):
@@ -66,6 +71,10 @@ with subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIP
                 size = int(command.split()[1])
                 assert f"{size} exited, {3 * size} sleeps".encode() in output
                 assert int(re.search(rb"(\d+) ticks,", output)[1]) >= 3 * size
+            if command in (b"priority", b"mlfq"):
+                totals = re.findall(rb"runs=(\d+) max_wait=(\d+) iterations=(\d+)", output)
+                assert len(totals) == 3 and all(int(r[2]) for r in totals)
+                assert sum(int(r[0]) for r in totals) == 60 and int(totals[2][0]) == 15
             if command == b"trace":
                 assert re.findall(rb"(?m)^(\d+)  ", output) == [str(i).encode() for i in range(12)]
             if command == b"latency":

@@ -8,7 +8,7 @@ SECTIONS {
     . = 0xffffffff80000000;
     .text : { *(.text*) } :code
     . = ALIGN(4096);
-    .rodata : { *(.rodata*) } :ro
+    .rodata : { *(.rodata*) . = ALIGN(8); names_begin = .; *(.names) names_end = .; } :ro
     . = ALIGN(4096);
     .requests : { KEEP(*(.begin)) KEEP(*(.requests)) KEEP(*(.end)) } :data
     .data : { *(.data*) } :data

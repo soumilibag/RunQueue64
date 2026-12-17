@@ -1,6 +1,6 @@
 #pragma once
-#include "pages.hpp"
-#include "heap.hpp"
+#include "../memory/pages.hpp"
+#include "../memory/heap.hpp"
 #include <new>
 
 using Word = unsigned long;

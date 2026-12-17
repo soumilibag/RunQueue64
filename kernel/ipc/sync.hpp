@@ -1,5 +1,5 @@
 #pragma once
-#include "jobs.hpp"
+#include "../scheduler/jobs.hpp"
 
 // Single CPU only. A parked job resumes with IF clear, then restores its
 // original flags. Other jobs run with their own saved interrupt state.

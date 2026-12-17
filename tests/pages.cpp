@@ -1,4 +1,4 @@
-#include "../kernel/pages.hpp"
+#include "../kernel/memory/pages.hpp"
 #include <cassert>
 #include <cstring>
 
