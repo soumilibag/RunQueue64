@@ -23,3 +23,11 @@ jobs:
         run: make stress
       - name: Verify graphics, keyboard and exception diagnostics
         run: make test-display test-fault
+      - name: Package the tested image
+        run: make package
+      - name: Preserve the release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: runqueue64-x86_64
+          path: build/release/runqueue64-*.tar.gz
+          if-no-files-found: error
