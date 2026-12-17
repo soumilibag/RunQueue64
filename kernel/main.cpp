@@ -1,7 +1,9 @@
 #include <limine.h>
 #include "policy.hpp"
 #include "x86.hpp"
-#include "pages.hpp"
+#include "jobs.hpp"
+#include "pipeline.hpp"
+#include "latency.hpp"
 __attribute__((used, section(".requests"))) static volatile limine_hhdm_request hhdm{
     LIMINE_HHDM_REQUEST, 0, nullptr};
 
@@ -41,8 +43,9 @@ extern "C" [[noreturn]] void panic(unsigned long vector, unsigned long code, uns
     for (;;) asm volatile("hlt");
 }
 
-PagePool pages;
-using Word = unsigned long;
+constinit PagePool pages{};
+constinit Heap heap{};
+constinit Jobs jobs{};
 Word* shell;
 Task tasks[3];
 unsigned active, tick;
@@ -62,12 +65,13 @@ template<unsigned id> [[noreturn]] void worker() {
 }
 
 extern "C" Word* dispatch(Word* frame) {
+    if (frame[15] == 1) out(0x20, 0x20);
+    if (jobs.running) return jobs.schedule(frame);
     if (frame[15] == 0) {
         shell = frame;
         tick = 0;
         active = 2;
     } else {
-        out(0x20, 0x20);
         auto& last = tasks[active];
         last.stack = frame;
         ++last.runs;
@@ -98,16 +102,7 @@ void experiment(bool adapt, bool trace) {
             return;
         }
         counters[i] = 0;
-        // Fabricate the same frame as switch.S. iretq restores RIP, CS,
-        // flags, RSP and SS. Leave room for a SysV return address.
-        Word* top = reinterpret_cast<Word*>(bases[i] + 4096);
-        auto* frame = top - 21;
-        for (int j = 0; j < 16; ++j) frame[j] = 0;
-        frame[16] = Word(entries[i]);
-        frame[17] = 8;
-        frame[18] = 0x202;
-        frame[19] = Word(top - 1);
-        frame[20] = 16;
+        auto* frame = initial_stack(bases[i], entries[i]);
         tasks[i] = {frame, unsigned(i == 2), 0, 0, i == 2};
     }
     asm volatile("int $48" ::: "memory");
@@ -134,8 +129,113 @@ void experiment(bool adapt, bool trace) {
     }
 }
 
+bool run_four(void (*entry)(unsigned)) {
+    unsigned before = heap.available();
+    unsigned count = 0;
+    while (count < 4 && jobs.spawn(heap, pages, entry)) ++count;
+    bool completed = count == 4 && jobs.run();
+    return jobs.reap(heap, pages) && completed && heap.available() == before;
+}
+
+struct LockTest {
+    Mutex lock;
+    Semaphore ready{0};
+    unsigned acquired = 0, arrivals = 0;
+    unsigned order[3]{};
+    bool valid = true;
+};
+constinit LockTest lock_test{};
+constinit Pipeline pipeline(1);
+
+void contend(unsigned id) {
+    auto& test = lock_test;
+    if (id == 0) {
+        if (!test.lock.lock(jobs) || test.lock.lock(jobs)) return;
+        for (unsigned i = 0; i < 3; ++i) test.ready.signal(jobs);
+        // Keep ownership until all three contenders have actually parked.
+        // A fixed delay can expire early on a heavily loaded host.
+        while (test.arrivals < 3) Jobs::sleep(1);
+    } else {
+        test.ready.wait(jobs);
+        // Make the recorded arrival order identical to the enqueue order.
+        InterruptGuard guard;
+        test.order[test.arrivals++] = id;
+        if (test.lock.unlock(jobs) || !test.lock.lock(jobs) ||
+            !test.acquired || test.order[test.acquired - 1] != id) {
+            test.valid = false;
+            return;
+        }
+    }
+    ++test.acquired;
+    if (!test.lock.unlock(jobs)) test.valid = false;
+}
+
+void sync_test() {
+    // The interrupt dispatch path changes stacks. Keep the shared workload
+    // in kernel storage and reset it only after the last batch is reaped.
+    auto& test = *new (&lock_test) LockTest{};
+    bool ok = run_four(contend);
+    if (!ok || !test.valid || test.acquired != 4 || test.lock.waits() != 3) {
+        print("Mutex check failed\n");
+        return;
+    }
+    print("Mutex ownership and handoff verified\n");
+    for (unsigned slots = 1; slots <= 8; slots *= 8) {
+        auto& batch = *new (&pipeline) Pipeline(slots);
+        ok = run_four([](unsigned id) { pipeline.work(jobs, id); });
+        print("capacity="); number(slots);
+        print(" full_waits="); number(batch.full_waits());
+        print(" empty_waits="); number(batch.empty_waits());
+        print(ok && batch.passed() ? " verified=1000\n" : " failed\n");
+    }
+}
+
+void report(const char* name, const Histogram& h) {
+    print(name); print(" n="); number(h.count);
+    print(" p50="); number(h.percentile(50));
+    print(" p95="); number(h.percentile(95));
+    print(" p99="); number(h.percentile(99));
+    print(" max="); number(h.percentile(100)); print("\n");
+}
+
+void latency() {
+    print("Policy replay | simulated ticks\n");
+    for (unsigned policy = 0; policy < 2; ++policy) {
+        Histogram input, compute;
+        if (!replay(policy, input, compute)) {
+            print("Invalid sample set\n");
+            return;
+        }
+        print(policy ? "Adaptive\n" : "Round robin\n");
+        report("input", input);
+        report("compute", compute);
+    }
+}
+
 void execute(const char* cmd) {
-    if (equal(cmd, "help")) print("mem  pages  bench  trace  halt\n");
+    if (equal(cmd, "help")) print("mem  pages  heap  jobs 1..8  sync  latency  bench  trace  halt\n");
+    else if (equal(cmd, "latency")) latency();
+    else if (equal(cmd, "sync")) sync_test();
+    else if (equal(cmd, "heap")) {
+        number(heap.available()); print(" bytes free in kernel heap\n");
+    } else if (cmd[0]=='j' && cmd[1]=='o' && cmd[2]=='b' && cmd[3]=='s' && cmd[4]==' ') {
+        if (cmd[5] < '1' || cmd[5] > '8' || cmd[6]) {
+            print("Usage: jobs 1..8\n");
+            return;
+        }
+        unsigned count = cmd[5] - '0';
+        unsigned before = heap.available();
+        unsigned spawned = 0;
+        while (spawned < count && jobs.spawn(heap, pages)) ++spawned;
+        number(before - heap.available()); print(" heap bytes allocated\n");
+        bool done = spawned == count && jobs.run();
+        if (!jobs.reap(heap, pages) || !done || heap.available() != before) {
+            print("Task lifecycle check failed\n");
+            return;
+        }
+        number(count); print(" exited, "); number(count * 3);
+        print(" sleeps, "); number(jobs.ticks); print(" ticks, resources reclaimed\n");
+    }
     else if (equal(cmd, "pages")) print(pages.check() ? "64 pages verified\n" : "Pool check failed\n");
     else if (equal(cmd, "mem")) {
         unsigned long bytes = 0;

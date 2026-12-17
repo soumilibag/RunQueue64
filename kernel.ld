@@ -12,6 +12,9 @@ SECTIONS {
     . = ALIGN(4096);
     .requests : { KEEP(*(.begin)) KEEP(*(.requests)) KEEP(*(.end)) } :data
     .data : { *(.data*) } :data
+    /* start() has no C++ runtime to invoke global constructors. */
+    .init_array : { KEEP(*(.init_array* .ctors*)) } :data
+    ASSERT(SIZEOF(.init_array) == 0, "Kernel globals must use static initialization")
     .bss : { *(.bss*) *(COMMON) } :data
     /DISCARD/ : { *(.eh_frame*) *(.note*) *(.comment*) }
 }

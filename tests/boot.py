@@ -5,6 +5,36 @@ import subprocess
 import sys
 import time
 
+if not __debug__:
+    raise SystemExit("Tests require Python assertions")
+
+rounds = int(os.environ.get("RQ_STRESS", "0"))
+
+
+def cases():
+    yield b"help", b"jobs 1..8"
+    yield b"mem", b"KiB usable"
+    yield b"pages", b"64 pages verified"
+    for invalid in (b"", b"0", b"9", b"11", b"1x", b"-1"):
+        yield b"jobs " + invalid, b"Usage"
+    yield b"bad", b"Unknown command"
+    yield b"heax\x08p", b"16384 bytes free"
+    yield b"heax\x7fp", b"16384 bytes free"
+    yield b"x" * 80, b"Unknown command"
+    for size in (1, 8, 8):
+        yield f"jobs {size}".encode(), b"resources reclaimed"
+    for i in range(2 + rounds):
+        if i >= 2:
+            yield f"jobs {(i - 2) % 8 + 1}".encode(), b"resources reclaimed"
+        yield b"sync", b"handoff verified"
+        yield b"heap", b"16384 bytes free"
+        yield b"pages", b"64 pages verified"
+        yield b"latency", b"simulated ticks"
+        if i % 8 == 0:
+            yield b"bench", b"Adaptive"
+            yield b"trace", b"wakeup"
+            yield b"pages", b"64 pages verified"
+
 
 def prompt(vm):
     data = bytearray()
@@ -17,19 +47,34 @@ def prompt(vm):
         if not chunk:
             raise RuntimeError(data)
         data.extend(chunk)
-    print(data.decode(errors="replace"))
+        if b"PANIC vector=" in data or len(data) > 65536:
+            raise RuntimeError(data)
+    if not rounds:
+        print(data.decode(errors="replace"))
     return data
 
 
 with subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
     try:
         assert b"RunQueue64" in prompt(vm)
-        for command, expected in [(b"mem", b"KiB usable"), (b"pages", b"64 pages verified"), (b"bench", b"Adaptive"),
-                                  (b"trace", b"wakeup"), (b"pages", b"64 pages verified"), (b"bad", b"Unknown command")]:
+        for command, expected in cases():
             vm.stdin.write(command + b"\n")
             vm.stdin.flush()
             output = prompt(vm)
-            assert expected in output
+            assert expected in output and b"failed" not in output.lower(), (command, output)
+            if expected == b"resources reclaimed":
+                size = int(command.split()[1])
+                assert f"{size} exited, {3 * size} sleeps".encode() in output
+                assert int(re.search(rb"(\d+) ticks,", output)[1]) >= 3 * size
+            if command == b"trace":
+                assert re.findall(rb"(?m)^(\d+)  ", output) == [str(i).encode() for i in range(12)]
+            if command == b"latency":
+                assert b"input n=1000 p50=0 p95=1 p99=1 max=1" in output
+                assert b"input n=1000 p50=0 p95=0 p99=0 max=0" in output
+            if command == b"sync":
+                for slots in (b"1", b"8"):
+                    assert re.search(rb"capacity=" + slots +
+                                     rb" full_waits=[1-9]\d* empty_waits=[1-9]\d* verified=1000", output)
             if command == b"bench":
                 baseline, adaptive = output.split(b"Adaptive")
                 for report in (baseline, adaptive):
@@ -43,6 +88,7 @@ with subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIP
         vm.stdin.write(b"halt\n")
         vm.stdin.flush()
         assert vm.wait(timeout=3) == 33
+        print(f"Boot passed with {2 + rounds} synchronization runs")
     finally:
         if vm.poll() is None:
             vm.kill()

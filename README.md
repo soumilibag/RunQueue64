@@ -21,12 +21,22 @@ archive against its SHA-256 digest. The bootloader license is included in
 `build/runqueue64.iso`. The UEFI test uses OVMF's 4M firmware files.
 The interactive session uses BIOS and the terminal as a serial console.
 
+For a longer check, run `make sanitize` and `make stress`. The first runs
+the host-side allocator and policy tests under AddressSanitizer and
+UndefinedBehaviorSanitizer. The second boots QEMU with 64 and 256 MiB
+under BIOS and 128 and 512 MiB under UEFI. Each boot runs 18 synchronization
+checks with interleaved task creation, memory checks and scheduler replays.
+
 | Command | What to look for |
 | --- | --- |
 | `bench` | Compare two policies with exactly 15 input arrivals each |
 | `trace` | Inspect the first 12 adaptive decisions and the totals for all 60 ticks |
+| `latency` | Replay 1,000 input arrivals per policy and print dispatch delay percentiles |
+| `sync` | Test mutex ownership and run the bounded queue with capacities 1 and 8 |
 | `mem` | Usable RAM reported by Limine at boot |
 | `pages` | Exercise pool exhaustion, page writes, reuse and invalid frees |
+| `jobs 8` | Launch 1–8 kernel jobs, wait for them to exit and reclaim their stacks |
+| `heap` | Check how many bytes remain in the 16 KiB kernel heap |
 | `help` | List shell commands |
 | `halt` | Exit the supplied QEMU configuration |
 
@@ -52,11 +62,62 @@ vary by host and confirm that each worker executed.
 
 An early version resumed round robin immediately after the input worker.
 Because arrivals were periodic, the same neighbor kept winning. The CPU
-workers received 30 and 15 turns. The revised policy serves a task waiting
-at least three ticks first, then a waking task, then the longest waiting
-worker. Rotation breaks ties. The [policy test](tests/policy.cpp) checks
-77 combinations of arrival period and phase, each over 1,200 decisions.
+workers received 30 and 15 turns. The revised policy normally gives
+priority to a waking task, then selects the longest waiting worker.
+Rotation breaks ties.
+
+Continuous input exposed another case. If both workers first become ready
+at tick 0, delaying both until tick 3 forces one to wait until tick 4.
+The scheduler now runs the oldest task at three ticks of wait, or at two
+when another task is also approaching the limit. The [policy test](tests/policy.cpp)
+checks 77 combinations of arrival period and phase and a million decisions
+per policy alternating between sustained and irregular input.
 The [boot test](tests/boot.py) checks the actual ISO and the balanced split.
+
+### Dispatch delay distribution
+
+`latency` calls the same selection policy in a deterministic 4,000-tick
+replay. It reports nearest-rank percentiles separately for the two CPU
+workers combined and the periodic input task. Each worker's wait starts
+when it becomes ready. The policy tests check both CPU workers on every
+tick for waits exceeding three ticks across the 77 scenarios.
+
+| Input dispatch delay (simulated ticks) | Samples | P50 | P95 | P99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Round robin | 1,000 | 0 | 1 | 1 | 1 |
+| Adaptive | 1,000 | 0 | 0 | 0 | 0 |
+
+These results depend on the four-tick arrival period. Use `bench` for
+the shorter experiment driven by hardware timer interrupts in QEMU.
+
+## Synchronization
+
+`sync` first checks recursive acquisition, non-owner unlock rejection and
+FIFO handoff among three waiting jobs.
+It then runs [two producers and two consumers](kernel/pipeline.hpp).
+Each producer submits 500 distinct IDs. The consumer checks the enqueue
+sequence and records each delivered ID while holding the queue mutex.
+The test fails on missing, duplicate or out-of-order deliveries.
+
+Two counting semaphores track free slots and available items. A worker
+waits for a permit before acquiring the mutex so it cannot sleep holding
+the lock needed by its peer. The [wait queues](kernel/sync.hpp) transfer
+permits directly to the oldest waiter. Interrupt masking protects this
+handoff only on a single CPU.
+
+## Task lifecycle
+
+Run `jobs 8` twice, then `heap` and `pages`. Each batch should report
+eight exits and 24 sleeps. Afterward all 16,384 heap bytes and 64 pages
+should be available. The [heap](kernel/heap.hpp) uses first fit with
+16-byte alignment. Its [host tests](tests/heap.cpp) cover fragmentation,
+exhaustion, interior pointers and double frees.
+
+The [job scheduler](kernel/jobs.hpp) runs a separate round-robin workload
+from the fixed benchmark. Each job sleeps three times for a duration
+based on its ID. An idle stack takes over when every job is asleep.
+The shell releases stacks only after the last job has switched out.
+The heap is single-core and allocation happens with interrupts masked.
 
 ## Kernel design
 
@@ -68,17 +129,4 @@ The [boot test](tests/boot.py) checks the actual ISO and the balanced split.
 
 This milestone targets single-CPU QEMU. The shell polls COM1 with interrupts
 masked between experiments. All tasks share kernel privilege and memory.
-There is no general heap, user mode, filesystem or graphical display yet.
-
-## First release checklist
-
-- [x] Boot an x86-64 ISO under BIOS and UEFI in QEMU
-- [x] Provide a serial console with memory and diagnostic commands
-- [x] Allocate, validate and reclaim physical pages for kernel stacks
-- [x] Preempt independent kernel workers using hardware timer interrupts
-- [x] Compare two policies with decision traces and automated tests
-- [ ] Add a heap and reusable task creation, blocking and exit
-- [ ] Add priority and multilevel feedback scheduling
-- [ ] Compare several workloads with latency distributions and event history
-- [ ] Build the framebuffer dashboard and keyboard controls
-- [ ] Automate release builds and publish a reproducible demo with results
+There is no user mode, filesystem or graphical display yet.
