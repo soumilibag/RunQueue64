@@ -44,9 +44,19 @@ build/runqueue64.iso: build/kernel.elf limine.conf
 run: all
 	$(qemu) || test $$? -eq 33
 
-.PHONY: gui
+.PHONY: gui test-display test-fault
 gui: all
 	$(subst -display none,-display gtk,$(qemu)) || test $$? -eq 33
+
+test-display: all
+	timeout 75 python3 tests/display.py
+
+test-fault: all
+	mkdir -p build/probe
+	cp build/iso/* build/probe/
+	echo "    cmdline: fault-test" >> build/probe/limine.conf
+	xorriso -as mkisofs -quiet -b limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table -o build/probe.iso build/probe
+	python3 tests/fault.py $(subst runqueue64.iso,probe.iso,$(qemu))
 
 .PHONY: test-policy
 test-policy: all
