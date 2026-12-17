@@ -13,7 +13,16 @@ install_tables:
     lidt (%rsi)
     ret
 
-.global launch, timer
+.global launch, timer, block_task, exit_task, park_task
+park_task:
+    pushq $4
+    jmp save
+block_task:
+    pushq $2
+    jmp save
+exit_task:
+    pushq $3
+    jmp save
 launch:
     pushq $0
     jmp save

@@ -23,7 +23,7 @@ struct [[gnu::packed]] Gate {
 };
 static_assert(sizeof(Gate) == 16);
 extern "C" void install_tables(const Descriptor*, const Descriptor*);
-extern "C" void timer(), launch();
+extern "C" void timer(), launch(), block_task(), exit_task(), park_task();
 extern "C" void (*faults[])();
 
 inline void init() {
@@ -36,6 +36,9 @@ inline void init() {
     for (unsigned i = 0; i < 32; ++i) gate(i, faults[i]);
     gate(32, timer);
     gate(48, launch);
+    gate(49, block_task);
+    gate(50, exit_task);
+    gate(51, park_task);
     Descriptor gd{sizeof(gdt)-1, uintptr_t(gdt)}, id{sizeof(idt)-1, uintptr_t(idt)};
     install_tables(&gd, &id);
 
