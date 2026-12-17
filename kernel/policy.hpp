@@ -8,7 +8,7 @@ struct Task {
     bool woke;
 };
 
-enum class Reason { rotation, wakeup, aging, longest_wait };
+enum class Reason { rotation, wakeup, aging, longest_wait, priority, feedback };
 struct Choice {
     unsigned index;
     Reason reason;
@@ -35,3 +35,37 @@ inline Choice choose(const Task (&tasks)[3], unsigned next, unsigned now, bool a
     if (adaptive) return {oldest, Reason::longest_wait};
     return {first, Reason::rotation};
 }
+
+
+enum class Policy { round_robin, adaptive, priority, mlfq };
+
+class Feedback {
+    unsigned level[3]{}, spent[3]{};
+public:
+    Choice pick(const Task (&tasks)[3], unsigned next, unsigned now, Policy policy) {
+        if (policy == Policy::round_robin || policy == Policy::adaptive)
+            return choose(tasks, next, now, policy == Policy::adaptive);
+        // Queue order is implicit for three tasks. A periodic boost prevents
+        // low-level workers from waiting indefinitely under sustained input.
+        if (now % 16 == 0) *this = {};
+        unsigned winner = 3, best = 4;
+        for (unsigned j = 0; j < 3; ++j) {
+            unsigned i = (j + next) % 3;
+            if (tasks[i].ready_at > now) continue;
+            unsigned rank = policy == Policy::priority ? (i == 2 ? 0 : 1) : level[i];
+            if (rank < best) {
+                best = rank;
+                winner = i;
+            }
+        }
+        if (policy == Policy::priority) return {winner, Reason::priority};
+        // The input worker blocks after a single tick. CPU workers consume
+        // allotments of one and two ticks before moving down a level.
+        if (winner == 2) level[winner] = spent[winner] = 0;
+        else if (best < 2 && ++spent[winner] == (1u << best)) {
+            ++level[winner];
+            spent[winner] = 0;
+        }
+        return {winner, Reason::feedback};
+    }
+};

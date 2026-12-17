@@ -48,6 +48,22 @@ static void irregular_arrivals(bool adaptive) {
 }
 
 int main() {
+    for (auto policy : {Policy::priority, Policy::mlfq}) {
+        Task group[3]{};
+        group[2].ready_at = 1;
+        Feedback queues;
+        unsigned next = 0;
+        for (unsigned tick = 0; tick < 4000; ++tick) {
+            auto id = queues.pick(group, next, tick, policy).index;
+            assert(id < 3 && group[id].ready_at <= tick);
+            if (policy == Policy::priority) assert((id == 2) == (tick % 4 == 1));
+            if (policy == Policy::mlfq && tick == 1) assert(id == 1);
+            group[id].ready_at = id == 2 ? group[id].ready_at + 4 : tick + 1;
+            ++group[id].runs;
+            next = (id+1)%3;
+        }
+        assert(group[2].runs == 1000 && group[0].runs && group[1].runs);
+    }
     // Continuous input used to win ticks 0, 1 and 2, leaving worker 1
     // waiting until tick 4. Reserve the last two slots for the tied pair.
     Task tied[3]{};
