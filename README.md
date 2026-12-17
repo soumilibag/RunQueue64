@@ -1,132 +1,86 @@
 # RunQueue64
 
-An x86-64 scheduling experiment in freestanding C++20 and assembly. Can a
-kernel give periodic input a faster response while sharing the remaining
-CPU time fairly? Boot the ISO in QEMU and run `bench`, then `trace` to see
-which task won each scheduling decision.
+RunQueue64 is a single-core x86-64 kernel for studying CPU scheduling. Boot
+the ISO to see which worker ran on each timer tick, step through the decisions,
+then compare policies on the same input sequence. The kernel, shell and
+framebuffer renderer use freestanding C++20 and x86-64 assembly.
 
-## Reproduce the experiment
+![RunQueue64 framebuffer showing the adaptive scheduler at tick 5](docs/timeline.png)
 
-From the repository root on Ubuntu or WSL2, install the tools once.
+## Boot in QEMU
+
+From the repository root on x86-64 Ubuntu or WSL2 with GUI support, run
 
 ```sh
-sudo apt install g++ make curl ca-certificates xorriso qemu-system-x86 python3 ovmf
-make test
-make test-uefi
-make run
+sudo apt install g++ make binutils curl ca-certificates xorriso python3 qemu-system-x86 qemu-system-gui ovmf
+make -j4
+make gui
 ```
 
-The first build verifies a pinned [Limine](https://github.com/limine-bootloader/limine)
-archive against its SHA-256 digest. The bootloader license is included in
-`build/runqueue64.iso`. The UEFI test uses OVMF's 4M firmware files.
-The interactive session uses BIOS and the terminal as a serial console.
+Use `make run` for the serial console without a window. Type `halt` to quit.
+The first build downloads a pinned [Limine](https://github.com/limine-bootloader/limine)
+archive and verifies its SHA-256 digest. The BIOS and UEFI image is
+`build/runqueue64.iso` and includes Limine's redistribution notice.
 
-For a longer check, run `make sanitize` and `make stress`. The first runs
-the host-side allocator and policy tests under AddressSanitizer and
-UndefinedBehaviorSanitizer. The second boots QEMU with 64 and 256 MiB
-under BIOS and 128 and 512 MiB under UEFI. Each boot runs 18 synchronization
-checks with interleaved task creation, memory checks and scheduler replays.
-
-| Command | What to look for |
+| Control | Action |
 | --- | --- |
-| `bench` | Compare two policies with exactly 15 input arrivals each |
-| `trace` | Inspect the first 12 adaptive decisions and the totals for all 60 ticks |
-| `latency` | Replay 1,000 input arrivals per policy and print dispatch delay percentiles |
-| `sync` | Test mutex ownership and run the bounded queue with capacities 1 and 8 |
-| `mem` | Usable RAM reported by Limine at boot |
-| `pages` | Exercise pool exhaustion, page writes, reuse and invalid frees |
-| `jobs 8` | Launch 1–8 kernel jobs, wait for them to exit and reclaim their stacks |
-| `heap` | Check how many bytes remain in the 16 KiB kernel heap |
-| `help` | List shell commands |
-| `halt` | Exit the supplied QEMU configuration |
+| F1 or `home` | Inspect the adaptive schedule |
+| Left / right | Move the selected tick across a 60-tick capture |
+| F2 or `compare` | Align the round-robin and adaptive timelines |
+| F3 or `console` | Read command output |
+| F4 | Run both experiments again and redraw |
+| `help` | List the shell commands |
 
-## Results on one virtual CPU
+## What does a faster wake-up cost?
 
-Two compute workers are always ready. A third worker represents one tick
-of input processing at ticks 1, 5, 9 and every fourth tick through 57.
-All workers run tight loops without yielding. A 100 Hz programmable
-interval timer interrupts them. The kernel records decisions in memory
-and prints them after the run to keep slow serial writes off the timer path.
+Two compute workers are always ready. A third worker models one tick of
+input processing every four ticks, starting at tick 1. All three run tight
+loops. A 100 Hz timer interrupts them. The kernel records decisions in
+memory and draws only after the run so rendering stays off the interrupt path.
 
-| Policy | Total input wait | Worst input wait | Worker turns A / B | Worst worker wait |
-| --- | ---: | ---: | ---: | ---: |
-| Round robin | 8 ticks | 1 tick | 23 / 22 | 2 ticks |
-| Adaptive | 0 ticks | 0 ticks | 23 / 22 | 2 ticks |
+![QEMU capture of both policies aligned by timer tick](docs/compare.png)
 
-Wait counts scheduling ticks from readiness to dispatch. Zero means the
-task ran at its scheduled arrival tick. Real device latency, wall-clock
-throughput and arbitrary workloads remain unmeasured. Iteration counts
-vary by host and confirm that each worker executed.
+| Policy | Total input wait, 15 arrivals | Worker A / B turns | Worst worker wait |
+| --- | ---: | ---: | ---: |
+| Round robin | 8 ticks | 23 / 22 | 2 ticks |
+| Fixed priority | 0 ticks | 30 / 15 | 3 ticks |
+| Multilevel feedback | 4 ticks | 26 / 19 | 3 ticks |
+| Adaptive | 0 ticks | 23 / 22 | 2 ticks |
 
-### A fairness bug
+Fixed priority and adaptive scheduling both dispatch each input on arrival.
+Fixed priority gives the first compute worker twice as many turns as the
+second. The adaptive policy preserves the order of waiting workers across
+wake-ups. [Reproduce the comparison and examine the limits](docs/benchmarks.md).
 
-An early version resumed round robin immediately after the input worker.
-Because arrivals were periodic, the same neighbor kept winning. The CPU
-workers received 30 and 15 turns. The revised policy normally gives
-priority to a waking task, then selects the longest waiting worker.
-Rotation breaks ties.
+## Other experiments
 
-Continuous input exposed another case. If both workers first become ready
-at tick 0, delaying both until tick 3 forces one to wait until tick 4.
-The scheduler now runs the oldest task at three ticks of wait, or at two
-when another task is also approaching the limit. The [policy test](tests/policy.cpp)
-checks 77 combinations of arrival period and phase and a million decisions
-per policy alternating between sustained and irregular input.
-The [boot test](tests/boot.py) checks the actual ISO and the balanced split.
+| Command | What it exercises |
+| --- | --- |
+| `bench`, `trace` | Timer-driven round robin and adaptive dispatch, including a 12-decision trace |
+| `priority`, `mlfq` | Fixed priorities and three feedback levels |
+| `latency` | P50, P95, P99 and maximum delay for a deterministic replay |
+| `mem`, `pages`, `heap` | Frame counts, aligned allocation, zeroing, invalid frees and heap capacity |
+| `jobs 8` | Create one to eight jobs, block on timers, exit and reclaim memory |
+| `sync` | FIFO mutex handoff and two producers feeding two consumers |
+| `isolate` | Exchange messages between two ring 3 programs and contain a page fault |
+| `log`, `stack`, `break` | Kernel events, a symbolized call chain and a recoverable breakpoint |
 
-### Dispatch delay distribution
+![The client faults after a successful IPC exchange and the server exits normally](docs/console.png)
 
-`latency` calls the same selection policy in a deterministic 4,000-tick
-replay. It reports nearest-rank percentiles separately for the two CPU
-workers combined and the periodic input task. Each worker's wait starts
-when it becomes ready. The policy tests check both CPU workers on every
-tick for waits exceeding three ticks across the 77 scenarios.
+## Verification
 
-| Input dispatch delay (simulated ticks) | Samples | P50 | P95 | P99 | Max |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Round robin | 1,000 | 0 | 1 | 1 | 1 |
-| Adaptive | 1,000 | 0 | 0 | 0 | 0 |
+```sh
+make test                # Host checks and BIOS console session
+make test-uefi           # Same console checks with OVMF
+make test-display        # QEMU keyboard events and framebuffer captures
+make test-fault          # Separate diagnostic ISO with a deliberate invalid opcode
+make sanitize            # Host allocator and policy tests with ASan and UBSan
+make stress              # Four firmware and memory configurations
+```
 
-These results depend on the four-tick arrival period. Use `bench` for
-the shorter experiment driven by hardware timer interrupts in QEMU.
+The dashboard expects a 32-bit RGB framebuffer of at least 1024 × 768.
+Other display configurations fall back to serial. The user programs are
+embedded test cases with fixed mappings and a one-word mailbox per process.
+There is no disk filesystem, external program loader or multicore support.
 
-## Synchronization
-
-`sync` first checks recursive acquisition, non-owner unlock rejection and
-FIFO handoff among three waiting jobs.
-It then runs [two producers and two consumers](kernel/pipeline.hpp).
-Each producer submits 500 distinct IDs. The consumer checks the enqueue
-sequence and records each delivered ID while holding the queue mutex.
-The test fails on missing, duplicate or out-of-order deliveries.
-
-Two counting semaphores track free slots and available items. A worker
-waits for a permit before acquiring the mutex so it cannot sleep holding
-the lock needed by its peer. The [wait queues](kernel/sync.hpp) transfer
-permits directly to the oldest waiter. Interrupt masking protects this
-handoff only on a single CPU.
-
-## Task lifecycle
-
-Run `jobs 8` twice, then `heap` and `pages`. Each batch should report
-eight exits and 24 sleeps. Afterward all 16,384 heap bytes and 64 pages
-should be available. The [heap](kernel/heap.hpp) uses first fit with
-16-byte alignment. Its [host tests](tests/heap.cpp) cover fragmentation,
-exhaustion, interior pointers and double frees.
-
-The [job scheduler](kernel/jobs.hpp) runs a separate round-robin workload
-from the fixed benchmark. Each job sleeps three times for a duration
-based on its ID. An idle stack takes over when every job is asleep.
-The shell releases stacks only after the last job has switched out.
-The heap is single-core and allocation happens with interrupts masked.
-
-## Kernel design
-
-- [x86 setup](kernel/x86.hpp) installs descriptor tables and routes IRQ0 to vector 32.
-- [Interrupt stubs](kernel/switch.S) save general registers and restore the selected stack with `iretq`.
-- [Page pool](kernel/pages.hpp) reserves 64 pages from a usable memory region. Each worker borrows a 4 KiB stack.
-- [Dispatcher and shell](kernel/main.cpp) enter the experiment through interrupt 48 and resume the shell after 60 timer interrupts.
-- [Scheduling policy](kernel/policy.hpp) chooses a runnable task and records the reason.
-
-This milestone targets single-CPU QEMU. The shell polls COM1 with interrupts
-masked between experiments. All tasks share kernel privilege and memory.
-There is no user mode, filesystem or graphical display yet.
+[Kernel architecture](docs/architecture.md) · [Experiments](docs/benchmarks.md) · [Development and debugging](CONTRIBUTING.md)
