@@ -36,6 +36,8 @@ test-policy: all
 	./build/test-policy
 	$(CXX) -std=c++20 -Wall -Wextra -Werror tests/heap.cpp -o build/test-heap
 	./build/test-heap
+	$(CXX) -std=c++20 -Ibuild/limine tests/pages.cpp -o build/test-pages
+	./build/test-pages
 
 test: test-policy
 	python3 tests/boot.py $(qemu)
