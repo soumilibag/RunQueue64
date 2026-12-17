@@ -1,0 +1,25 @@
+name: Kernel
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  qemu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build and emulation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ make binutils curl xorriso qemu-system-x86 ovmf
+      - name: Build the bootable image
+        run: make -j2
+      - name: Check memory allocators and scheduling with sanitizers
+        run: make sanitize
+      - name: Exercise the guest under BIOS and UEFI
+        run: make stress
+      - name: Verify graphics, keyboard and exception diagnostics
+        run: make test-display test-fault
