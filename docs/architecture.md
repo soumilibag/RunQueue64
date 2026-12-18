@@ -38,16 +38,28 @@ One virtual CPU runs one experiment at a time.
 The scheduling benchmark has three fixed workers. The [job scheduler](../kernel/scheduler/jobs.hpp)
 has a separate eight-job limit and an idle stack. Its [synchronization primitives](../kernel/ipc/sync.hpp)
 mask interrupts while changing wait queues. Each waiter resumes with its
-own interrupt state. This design assumes a single CPU.
+own interrupt state. An exit while holding a mutex or a batch with every
+job parked ends the run with an error. Wait queues discard stale job IDs
+on first use in the next batch. This design assumes a single CPU.
 
 ## Process isolation
 
-The [isolation harness](../kernel/user/process.cpp) allocates eight zeroed
-frames per program, including four levels of address translation. Each
-root shares supervisor-only upper-half mappings. The low half maps code
-at `0x400000`, private writable data at `0x401000` and a stack at
-`0x403000`. Only the server maps `0x406000`. The TSS supplies a separate
-kernel stack for transitions from ring 3.
+The [isolation harness](../kernel/user/process.cpp) reserves eight zeroed
+frames per program, including four levels of address translation. If the
+second allocation fails, the first is returned immediately. Each launch
+refreshes the supervisor-only upper half of the guest page table.
+
+| Virtual address | Contents | Guest access |
+| --- | --- | --- |
+| `0x400000` | Program | Read, execute |
+| `0x401000` | Data | Read, write |
+| `0x403000` | Stack | Read, write |
+| `0x406000` | Server scratch space | Server read and write only |
+
+Isolation requires NX. The TSS supplies a kernel stack for transitions
+from ring 3. Only interrupt 52 accepts software calls from user mode.
+The saved code selector distinguishes kernel launches from guest returns.
+Each resume has a 25-tick timer budget.
 
 The [client and server programs](../apps) load as separate Limine modules and use interrupt 52.
 Before allocating either address space, the kernel checks both format identifiers,
@@ -57,11 +69,13 @@ eight-byte word wholly inside the data page at RDI. A full destination or
 empty inbox returns an error. The kernel validates the address and copies
 through its direct map.
 
-The client tries an invalid buffer, sends 41 and yields. The server checks
+The client checks rejection of `0x401ffc` and `0x402000`, sends 41 from
+`0x401ff8` and yields. The server checks
 its private page, adds one to the request and sends the result. The client
 checks 42 and reads the server-only address. The harness expects a user
 read fault at that exact address. It resumes the server, checks its exit
-and restores the original page table before freeing either allocation.
+and restores the original page table. Both allocations are cleared before
+their frames return to the allocator.
 These trusted fixtures exercise isolation without providing a general
 sandbox for arbitrary executables.
 

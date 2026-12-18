@@ -1,7 +1,8 @@
 # RunQueue64 0.1.0
 
 This release targets a single x86-64 CPU in QEMU with legacy BIOS or OVMF.
-The ISO contains the kernel and Limine bootloader. The matching kernel ELF
+The ISO contains the kernel, Limine bootloader and both user programs.
+The isolation exercise requires NX. The matching kernel ELF
 contains debug information for resolving addresses from a fault report.
 
 After extracting the archive, open its directory in Linux or WSL and run
@@ -19,5 +20,5 @@ The checksum detects damaged files. Distribution authenticity requires a
 trusted source for the archive. The supported workload consists of the
 built-in experiments and two user binaries loaded from the ISO. The separate
 debug ELF requires the matching boot configuration and modules to run IPC.
-Persistent storage, multicore
-operation and arbitrary third-party applications are outside this release.
+Persistent storage, multicore operation and arbitrary third-party
+applications are outside this release.

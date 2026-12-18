@@ -67,6 +67,11 @@ wake-ups. [Reproduce the comparison and examine the limits](docs/benchmarks.md).
 
 ![The client faults after a successful IPC exchange and the server exits normally](docs/console.png)
 
+The fault in `isolate` is intentional. The client sends 41 from the last
+eight bytes of its data page, receives 42 and tries to read a page mapped
+only by the server. The kernel stops the client, resumes the server and
+reclaims both address spaces. This exercise requires CPU support for NX.
+
 ## Verification
 
 Run `make package` to create `build/release/runqueue64-0.1.0.tar.gz` with
@@ -77,6 +82,7 @@ make test                # Host checks and BIOS console session
 make test-uefi           # Same console checks with OVMF
 make test-display        # QEMU keyboard events and framebuffer captures
 make test-fault          # Separate diagnostic ISO with a deliberate invalid opcode
+make test-modules        # ISO contents, invalid modules and guest fault recovery
 make sanitize            # Host allocator and policy tests with ASan and UBSan
 make stress              # Four firmware and memory configurations
 ```
