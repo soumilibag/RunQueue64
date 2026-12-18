@@ -11,6 +11,17 @@ inline unsigned char in(unsigned short address) {
 }
 
 namespace x86 {
+inline bool enable_nx() {
+    uint32_t a, b, c, d;
+    asm volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(0x80000001u));
+    if (!(d & (1u << 20))) return false;
+    constexpr uint32_t efer = 0xc0000080;
+    asm volatile("rdmsr" : "=a"(a), "=d"(d) : "c"(efer));
+    if (!(a & (1u << 11)))
+        asm volatile("wrmsr" :: "a"(a | (1u << 11)), "d"(d), "c"(efer) : "memory");
+    return true;
+}
+
 struct [[gnu::packed]] Descriptor {
     uint16_t limit;
     uintptr_t base;

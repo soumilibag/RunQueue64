@@ -1,4 +1,6 @@
 #include "../kernel/memory/pages.hpp"
+#include "../kernel/user/frames.hpp"
+#include <initializer_list>
 #include <cassert>
 #include <cstring>
 
@@ -28,7 +30,31 @@ static void fragmentation() {
     assert(!pool.check() && pool.remaining() == 30);
 }
 
+static void guest_frames() {
+    limine_memmap_entry region{0, sizeof(ram), LIMINE_MEMMAP_USABLE};
+    auto* entry = &region;
+    limine_memmap_response map{0, 1, &entry};
+    PagePool pool;
+    assert(pool.init(map, uintptr_t(ram)));
+    users::Frames client, server;
+    const auto reserved = pool.capacity() - 8;
+    auto hold = pool.take(reserved);
+    assert(hold && pool.remaining() == 8);
+    assert(!client.reserve_pair(pool, server));
+    assert(!client.base && !server.base && pool.remaining() == 8);
+    assert(pool.release(hold, reserved));
+    assert(client.reserve_pair(pool, server));
+    for (auto* guest : {&client, &server}) {
+        auto* block = reinterpret_cast<unsigned char*>(guest->base);
+        std::memset(block, 0xab, 8 * 4096);
+        assert(guest->release(pool));
+        for (unsigned i = 0; i < 8 * 4096; ++i) assert(!block[i]);
+    }
+    assert(pool.remaining() == pool.capacity());
+}
+
 int main() {
+    guest_frames();
     fragmentation();
     std::memset(ram, 0x77, sizeof ram);
     limine_memmap_entry low{0, 8*4096, LIMINE_MEMMAP_USABLE};

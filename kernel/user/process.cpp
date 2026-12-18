@@ -1,4 +1,5 @@
 #include "kernel.hpp"
+#include "frames.hpp"
 
 namespace users {
 __attribute__((used, section(".requests"))) static volatile limine_module_request modules{
@@ -37,27 +38,20 @@ static const limine_file* program(const char* name) {
     print("Missing module: "); print(name); print("\n");
     return nullptr;
 }
-struct Process {
-    Word base, state[21];
+struct Process : Frames {
+    Word state[21];
     Word* page(unsigned i) const { return reinterpret_cast<Word*>(base + i * 4096); }
-    bool create(const limine_file* file, bool private_page) {
-        if (!file) return false;
+    void create(const limine_file* file, bool private_page) {
         const auto* code = static_cast<const unsigned char*>(file->address) + 12;
-        base = pages.take(8, 1, true);
-        if (!base) return false;
         auto phys = pages.physical(base);
-        Word cr3;
-        asm volatile("mov %%cr3,%0" : "=r"(cr3));
-        auto* root = reinterpret_cast<Word*>((cr3 & ~4095ul) + base - phys);
-        // Share only the supervisor half. Each guest owns the entire low half.
-        for (unsigned i = 256; i < 512; ++i) page(0)[i] = root[i] & ~4ul;
+        constexpr Word writable = (1ul << 63) | 7;
         page(0)[0] = (phys + 4096) | 7;
         page(1)[0] = (phys + 8192) | 7;
         page(2)[2] = (phys + 12288) | 7;
         page(3)[0] = (phys + 16384) | 5;
-        page(3)[1] = (phys + 20480) | 7;
-        page(3)[3] = (phys + 24576) | 7;
-        if (private_page) page(3)[6] = (phys + 28672) | 7;
+        page(3)[1] = (phys + 20480) | writable;
+        page(3)[3] = (phys + 24576) | writable;
+        if (private_page) page(3)[6] = (phys + 28672) | writable;
         for (unsigned i = 0; i < file->size - 12; ++i)
             reinterpret_cast<unsigned char*>(page(4))[i] = code[i];
         for (auto& reg : state) reg = 0;
@@ -66,7 +60,6 @@ struct Process {
         state[18] = 0x202;
         state[19] = 0x404000;
         state[20] = 0x1b;
-        return true;
     }
 };
 enum class Stop { error, yielded, exited, fault };
@@ -75,7 +68,7 @@ struct Mailbox {
     Word value;
 };
 static Mailbox inbox[2];
-static Process proc[2];
+static constinit Process proc[2]{};
 static unsigned pid, elapsed;
 static Word* caller;
 static Word original;
@@ -85,14 +78,29 @@ bool running;
 
 Word* trap(Word* f) {
     Process& p = proc[pid];
-    if (!f[15]) {
+    // resume arms the launch before INT 48. Only a live caller may receive a return.
+    const bool launch = f[15] == 0;
+    const Word privilege = f[17] & 3;
+    if ((launch && (caller || privilege != 0)) ||
+        (!launch && (!caller || privilege != 3))) {
+        print("PANIC invalid isolation frame\n");
+        for (;;) asm volatile("cli; hlt");
+    }
+    if (launch) {
         caller = f;
         asm volatile("mov %%cr3,%0" : "=r"(original));
-        asm volatile("mov %0,%%cr3" :: "r"(pages.physical(p.base)) : "memory");
+        auto phys = pages.physical(p.base);
+        auto* root = reinterpret_cast<Word*>((original & ~4095ul) + p.base - phys);
+        // Refresh supervisor mappings while still using the kernel address space.
+        for (unsigned i = 256; i < 512; ++i) p.page(0)[i] = root[i] & ~4ul;
+        asm volatile("mov %0,%%cr3" :: "r"(phys) : "memory");
         return p.state;
     }
     result = Stop::error;
-    if (f[15] == 1 && ++elapsed < 25) return f;
+    if (f[15] == 1) {
+        if (++elapsed < 25) return f;
+        print("Guest timeout at tick "); number(elapsed); print("\n");
+    }
     if (f[15] == 5) {
         Word& op = f[14];
         if (op == 1 || op == 2) {
@@ -124,8 +132,14 @@ Word* trap(Word* f) {
         asm volatile("mov %%cr2,%0" : "=r"(address));
         if (address == 0x406000) result = Stop::fault;
     }
+    if ((f[15] & 255) == 6 && result == Stop::error) {
+        print("Guest fault vector="); number((f[15] >> 8) & 255);
+        print(" error="); number(f[15] >> 16); print("\n");
+    }
     asm volatile("mov %0,%%cr3" :: "r"(original) : "memory");
-    return caller;
+    Word* entry = caller;
+    caller = nullptr;
+    return entry;
 }
 
 static Stop resume(unsigned id) {
@@ -146,16 +160,27 @@ void isolate() {
     const auto* client = program("client");
     const auto* server = program("server");
     if (!client || !server) return;
-    bool ok = proc[0].create(client, false) &&
-              proc[1].create(server, true) &&
-              resume(0) == Stop::yielded && rejected &&
+    if (!x86::enable_nx()) { print("Isolation requires NX\n"); return; }
+    if (!proc[0].reserve_pair(pages, proc[1])) {
+        print("Cannot reserve guest pages\n");
+        return;
+    }
+    proc[0].create(client, false);
+    proc[1].create(server, true);
+    bool ok = resume(0) == Stop::yielded && rejected &&
               resume(1) == Stop::yielded && resume(0) == Stop::fault &&
               resume(1) == Stop::exited && !inbox[0].full && !inbox[1].full;
+    bool reclaimed = true;
     for (auto& p : proc) {
-        if (p.base) ok &= pages.release(p.base, 8);
-        p.base = 0;
+        reclaimed &= p.release(pages);
+        for (auto& reg : p.state) reg = 0;
     }
-    if (ok && before == pages.remaining()) {
+    inbox[0] = inbox[1] = {};
+    if (!reclaimed || before != pages.remaining()) {
+        print("Guest cleanup failed\n");
+        return;
+    }
+    if (ok) {
         event("Ring 3 IPC completed, client page fault contained");
         print("Ring 3 IPC 41 -> 42 | bad buffer rejected\nclient fault contained | server exited\n");
     } else {
