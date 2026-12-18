@@ -74,6 +74,15 @@ def check_bad_images(work):
     print(f"Rejected {len(cases)} malformed module configurations")
 
 
+def guest_probe(tree, source):
+    # Assemble a replacement client with a valid module header and checksum.
+    flat = tree.parent / "probe.flat"
+    obj = tree.parent / "probe.o"
+    run("as", "--64", "-o", obj, input=(".text\n" + source + "\nud2\n").encode())
+    run("objcopy", "-O", "binary", "-j", ".text", obj, flat)
+    run(sys.executable, "tools/module.py", flat, tree / "client.bin")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
     if sys.argv[1:2] == ["--verify"]:
@@ -81,22 +90,36 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         verify("build/runqueue64.iso", work)
         check_bad_images(work)
-        for scenario in ("missing", "invalid"):
+        probes = {
+            "kernel-read": ("mov 0xffffffff80000000, %rax", "vector=14 error=5"),
+            "code-write": ("movb $0, 0x400000", "vector=14 error=7"),
+            "data-exec": ("movb $0xc3, 0x401000; mov $0x401000, %eax; call *%rax",
+                          "vector=14 error=21"),
+            "stack-exec": ("push $0xc3; jmp *%rsp", "vector=14 error=21"),
+            "launch": ("int $48", f"vector=13 error={(48 << 3) | 2}"),
+            "spin": ("1: jmp 1b", "Guest timeout at tick 25"),
+        }
+        for scenario in ("missing", "invalid", *probes):
             tree = work / scenario
             shutil.copytree("build/iso", tree)
+            expected = scenario.title() + " module: server"
             if scenario == "missing":
                 config = tree / "limine.conf"
                 config.write_text("".join(line for line in config.read_text().splitlines(True)
                                           if "server" not in line))
-            else:
+            elif scenario == "invalid":
                 binary = tree / "server.bin"
                 data = bytearray(binary.read_bytes())
                 data[-1] ^= 1
                 binary.write_bytes(data)
+            else:
+                source, expected = probes[scenario]
+                guest_probe(tree, source)
             iso = work / (scenario + ".iso")
             run("xorriso", "-as", "mkisofs", "-quiet", "-b", "limine-bios-cd.bin",
                 "-no-emul-boot", "-boot-load-size", "4", "-boot-info-table", "-o", iso, tree)
             run(sys.executable, "tests/boot.py", "qemu-system-x86_64", "-m", "128M",
                 "-cdrom", iso, "-display", "none", "-serial", "stdio", "-monitor", "none",
                 "-no-reboot", "-device", "isa-debug-exit,iobase=0xf4,iosize=1",
-                env=dict(os.environ, RQ_MODULE_ERROR=scenario.title() + " module: server"))
+                env=dict(os.environ, RQ_MODULE_ERROR=expected,
+                         RQ_GUEST_FAULT=str(int(scenario in probes))))

@@ -76,7 +76,11 @@ with subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIP
             vm.stdin.write(command + b"\n")
             vm.stdin.flush()
             output = prompt(vm)
-            assert expected in output and b"failed" not in output.lower(), (command, output)
+            if command == b"isolate" and os.environ.get("RQ_GUEST_FAULT") == "1":
+                assert expected + b"\n" in output.replace(b"\r", b""), output
+                assert b"Isolation check failed" in output, output
+            else:
+                assert expected in output and b"failed" not in output.lower(), (command, output)
             if command == b"log":
                 assert b"Scheduler capture refreshed" not in output, output
             if expected == b"resources reclaimed":
