@@ -6,7 +6,16 @@
 class WaitQueue {
     // Each of the eight jobs can be parked on at most one queue at a time.
     unsigned ids[8]{}, head = 0, size = 0;
+    Word batch = 0;
 public:
+    // Numeric IDs are reused. Invalidate abandoned waiters before touching
+    // a synchronization object in a fresh batch, even on the signal path.
+    bool begin(Jobs& jobs) {
+        if (batch == jobs.generation()) return false;
+        batch = jobs.generation();
+        head = size = waits = 0;
+        return true;
+    }
     unsigned waits = 0;
     bool empty() const { return size == 0; }
     void block(Jobs& jobs) {
@@ -23,21 +32,24 @@ public:
 };
 
 class Semaphore {
+    unsigned initial;
     unsigned permits;
     WaitQueue queue;
 public:
-    constexpr explicit Semaphore(unsigned initial) : permits(initial) {}
+    constexpr explicit Semaphore(unsigned value) : initial(value), permits(value) {}
     unsigned waits() const { return queue.waits; }
     void wait(Jobs& jobs) {
         InterruptGuard guard;
+        if (queue.begin(jobs)) permits = initial;
         if (permits) --permits;
         else queue.block(jobs);
     }
     void signal(Jobs& jobs) {
         InterruptGuard guard;
+        if (queue.begin(jobs)) permits = initial;
         // Hand a permit to the oldest waiter so a newcomer cannot steal it.
-        if (queue.empty()) ++permits;
-        else jobs.wake(queue.pop());
+        while (!queue.empty()) if (jobs.wake(queue.pop())) return;
+        ++permits;
     }
 };
 
@@ -49,18 +61,26 @@ public:
     unsigned waits() const { return queue.waits; }
     bool lock(Jobs& jobs) {
         InterruptGuard guard;
+        if (queue.begin(jobs)) owner = none;
         if (owner == jobs.self()) return false;
         if (owner == none) owner = jobs.self();
         else queue.block(jobs);
-        return owner == jobs.self();
+        if (owner != jobs.self()) return false;
+        jobs.acquired();
+        return true;
     }
     bool unlock(Jobs& jobs) {
         InterruptGuard guard;
+        if (queue.begin(jobs)) owner = none;
         if (owner != jobs.self()) return false;
-        if (queue.empty()) owner = none;
-        else {
-            owner = queue.pop();
-            jobs.wake(owner);
+        jobs.released();
+        owner = none;
+        while (!queue.empty()) {
+            unsigned id = queue.pop();
+            if (jobs.wake(id)) {
+                owner = id;
+                break;
+            }
         }
         return true;
     }

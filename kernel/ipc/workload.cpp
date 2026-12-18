@@ -41,7 +41,45 @@ void contend(unsigned id) {
     if (!test.lock.unlock(jobs)) test.valid = false;
 }
 
+namespace {
+Mutex shared_lock;
+Semaphore gate{0};
+volatile unsigned completed;
+
+bool recovery_test() {
+    const auto frames = pages.remaining();
+    const auto bytes = heap.available();
+    // Run two batches that must abort, then reuse the same queue and mutex.
+    auto aborts = [](void (*entry)(unsigned)) {
+        bool ok = jobs.spawn(heap, pages, entry) && jobs.spawn(heap, pages, entry);
+        ok = ok && !jobs.run() && !jobs.run();
+        return jobs.reap(heap, pages) && ok && !jobs.wake(0) && !jobs.wake(8);
+    };
+    if (!aborts([](unsigned) { gate.wait(jobs); })) return false;
+    if (!aborts([](unsigned) {
+        if (shared_lock.lock(jobs)) Jobs::sleep(1);
+    })) return false;
+
+    completed = 0;
+    bool ok = run_four([](unsigned id) {
+        if (id == 0) {
+            for (unsigned i = 1; i < 4; ++i) gate.signal(jobs);
+        } else gate.wait(jobs);
+        if (shared_lock.lock(jobs)) {
+            completed = completed + 1;
+            shared_lock.unlock(jobs);
+        }
+    });
+    return ok && completed == 4 && frames == pages.remaining() && bytes == heap.available();
+}
+}
+
 void sync_test() {
+    if (!recovery_test()) {
+        print("Batch recovery failed\n");
+        return;
+    }
+    print("Batch recovery verified\n");
     // The interrupt dispatch path changes stacks. Keep the shared workload
     // in kernel storage and reset it only after the last batch is reaped.
     auto& test = *new (&lock_test) LockTest{};

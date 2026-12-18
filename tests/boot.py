@@ -93,6 +93,7 @@ with subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIP
                 assert b"input n=1000 p50=0 p95=1 p99=1 max=1" in output
                 assert b"input n=1000 p50=0 p95=0 p99=0 max=0" in output
             if command == b"sync":
+                assert b"Batch recovery verified" in output
                 for slots in (b"1", b"8"):
                     assert re.search(rb"capacity=" + slots +
                                      rb" full_waits=[1-9]\d* empty_waits=[1-9]\d* verified=1000", output)

@@ -26,6 +26,7 @@ class Jobs {
         void (*entry)(unsigned);
         unsigned wake = 0;
         unsigned sleeps = 0;
+        unsigned locks = 0;
         bool done = false;
         bool blocked = false;
     };
@@ -34,6 +35,8 @@ class Jobs {
     Word* caller = nullptr;
     alignas(16) unsigned char idle_page[4096]{};
     Word* idle_stack = nullptr;
+    Word batch = 0;
+    bool started = false;
 
     [[noreturn]] static void idle() {
         for (;;) asm volatile("hlt");
@@ -54,12 +57,20 @@ public:
         for (unsigned i = 0; i < 3; ++i) sleep(id + 1);
     }
     unsigned self() const { return current; }
+    Word generation() const { return batch; }
+    void acquired() { ++list[current]->locks; }
+    void released() { --list[current]->locks; }
     // Wait-queue callers mask interrupts before publishing the waiter.
     void park() { asm volatile("int $51" ::: "memory"); }
-    void wake(unsigned id) { list[id]->blocked = false; }
+    bool wake(unsigned id) {
+        if (!running || id >= 8 || id >= count || !list[id] || list[id]->done || !list[id]->blocked)
+            return false;
+        list[id]->blocked = false;
+        return true;
+    }
 
     bool spawn(Heap& heap, PagePool& pages, void (*entry)(unsigned) = sleeper) {
-        if (count == 8 || running) return false;
+        if (count == 8 || started || !entry) return false;
         void* storage = heap.take(sizeof(Job));
         if (!storage) return false;
         auto page = pages.take();
@@ -92,6 +103,8 @@ public:
                     job.wake = ticks + unsigned(frame[10]);
                     ++job.sleeps;
                 } else if (cause == 3) {
+                    // Abandon the batch rather than expose partially updated data.
+                    if (job.locks) return caller;
                     job.done = true;
                     if (!--remaining) return caller;
                 } else if (cause == 4) {
@@ -99,6 +112,7 @@ public:
                 }
             }
         }
+        if (current == count) current = count - 1;
         for (unsigned n = 0; n < count; ++n) {
             current = (current + 1) % count;
             Job& job = *list[current];
@@ -114,7 +128,9 @@ public:
     }
 
     bool run() {
-        if (!count) return false;
+        if (!count || started) return false;
+        started = true;
+        ++batch;
         running = true;
         asm volatile("int $48" ::: "memory");
         running = false;
@@ -126,15 +142,18 @@ public:
     }
 
     bool reap(Heap& heap, PagePool& pages) {
+        if (running) return false;
         // Interrupt entry still uses the outgoing stack. Only the resumed
         // shell can safely release the final worker's page.
         bool ok = true;
         while (count) {
             auto* job = list[--count];
+            list[count] = nullptr;
             ok &= pages.release(job->page);
             job->~Job();
             ok &= heap.release(job);
         }
+        started = false;
         return ok;
     }
 };
