@@ -83,7 +83,7 @@ make stress              # Four firmware and memory configurations
 
 The dashboard expects a 32-bit RGB framebuffer of at least 1024 × 768.
 Other display configurations fall back to serial. The user programs are
-embedded test cases with fixed mappings and a one-word mailbox per process.
+separately built boot modules with fixed mappings and a one-word mailbox per process.
 There is no disk filesystem, external program loader or multicore support.
 
 [Kernel architecture](docs/architecture.md) · [Experiments](docs/benchmarks.md) · [Development and debugging](CONTRIBUTING.md)

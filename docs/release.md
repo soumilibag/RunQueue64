@@ -17,5 +17,7 @@ returns status 33 after the guest requests shutdown.
 
 The checksum detects damaged files. Distribution authenticity requires a
 trusted source for the archive. The supported workload consists of the
-built-in experiments and embedded programs. Persistent storage, multicore
+built-in experiments and two user binaries loaded from the ISO. The separate
+debug ELF requires the matching boot configuration and modules to run IPC.
+Persistent storage, multicore
 operation and arbitrary third-party applications are outside this release.

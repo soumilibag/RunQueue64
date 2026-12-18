@@ -22,7 +22,7 @@ jobs:
       - name: Exercise the guest under BIOS and UEFI
         run: make stress
       - name: Verify graphics, keyboard and exception diagnostics
-        run: make test-display test-fault
+        run: make test-display test-fault test-modules
       - name: Package the tested image
         run: make package
       - name: Preserve the release bundle

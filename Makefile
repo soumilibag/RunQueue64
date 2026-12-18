@@ -36,7 +36,13 @@ build/kernel.elf: $(objects) kernel.ld tools/symbols.py
 	$(CC) -c build/symbols.S -o build/symbols.o
 	ld -nostdlib -T kernel.ld $(objects) build/symbols.o -o $@
 
-build/runqueue64.iso: build/kernel.elf limine.conf
+build/%.bin: apps/%.S tools/module.py
+	mkdir -p build
+	$(CC) -c $< -o build/$*.app.o
+	ld -nostdlib -Ttext=0x400000 --oformat=binary build/$*.app.o -o build/$*.flat
+	python3 tools/module.py build/$*.flat $@
+
+build/runqueue64.iso: build/kernel.elf limine.conf build/client.bin build/server.bin
 	mkdir -p build/iso
 	cp build/limine/limine-uefi-cd.bin $^ build/limine/limine-bios-cd.bin build/limine/limine-bios.sys build/limine/LICENSE build/iso/
 	xorriso -as mkisofs -quiet -b limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table -eltorito-alt-boot -e limine-uefi-cd.bin -no-emul-boot -o $@ build/iso
@@ -99,6 +105,7 @@ bundle := build/release/runqueue64-$(version)
 .PHONY: package
 package: all VERSION
 	mkdir -p $(bundle)
+	python3 tests/modules.py --verify build/runqueue64.iso
 	cp build/runqueue64.iso $(bundle)/runqueue64.iso
 	cp build/kernel.elf $(bundle)/kernel.elf
 	cp build/limine/LICENSE $(bundle)/LIMINE-LICENSE
@@ -107,3 +114,7 @@ package: all VERSION
 	cd $(bundle) && sha256sum runqueue64.iso kernel.elf VERSION README.md LIMINE-LICENSE > SHA256SUMS
 	cd $(bundle) && sha256sum --check SHA256SUMS
 	cd build/release && tar -czf runqueue64-$(version).tar.gz runqueue64-$(version)
+
+.PHONY: test-modules
+test-modules: all
+	python3 tests/modules.py

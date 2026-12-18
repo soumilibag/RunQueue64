@@ -12,6 +12,13 @@ rounds = int(os.environ.get("RQ_STRESS", "0"))
 
 
 def cases():
+    module_error = os.environ.get("RQ_MODULE_ERROR")
+    if module_error:
+        for _ in range(2):
+            yield b"isolate", module_error.encode()
+        yield b"pages", b"64 pages verified"
+        yield b"help", b"jobs 1..8"
+        return
     yield b"he\x83lp", b"jobs 1..8"
     yield b"help", b"jobs 1..8"
     yield b"break", b"Breakpoint resumed at 0x"
@@ -102,7 +109,8 @@ with subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIP
         vm.stdin.write(b"halt\n")
         vm.stdin.flush()
         assert vm.wait(timeout=3) == 33
-        print(f"Boot passed with {2 + rounds} synchronization runs")
+        print("Module recovery passed" if os.environ.get("RQ_MODULE_ERROR")
+              else f"Boot passed with {2 + rounds} synchronization runs")
     finally:
         if vm.poll() is None:
             vm.kill()

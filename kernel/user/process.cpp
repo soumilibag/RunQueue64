@@ -1,12 +1,48 @@
 #include "kernel.hpp"
 
 namespace users {
-extern "C" const unsigned char client[], client_end[], server[], server_end[];
+__attribute__((used, section(".requests"))) static volatile limine_module_request modules{
+    LIMINE_MODULE_REQUEST, 0, nullptr, 0, nullptr};
+
+static bool valid(const limine_file& file) {
+    if (!file.address || file.size <= 12 || file.size > 4108) return false;
+    const auto* p = static_cast<const unsigned char*>(file.address);
+    auto word = [](const unsigned char* b) {
+        return uint32_t(b[0]) | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24;
+    };
+    if (p[0]!='R' || p[1]!='Q' || p[2]!='U' || p[3]!='1' || word(p+4)!=file.size-12) return false;
+    uint32_t crc = ~0u;
+    for (Word i = 12; i < file.size; ++i) {
+        crc ^= p[i];
+        for (unsigned bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0u);
+    }
+    return ~crc == word(p+8);
+}
+
+static const limine_file* program(const char* name) {
+    auto* response = modules.response;
+    for (Word i = 0; response && i < response->module_count; ++i) {
+        const auto* file = response->modules[i];
+        if (!file || !file->cmdline) continue;
+        const char* label = file->cmdline;
+        const char* expected = name;
+        while (*label && *label == *expected) { ++label; ++expected; }
+        if (!*label && !*expected) {
+            if (valid(*file)) return file;
+            print("Invalid module: "); print(name); print("\n");
+            return nullptr;
+        }
+    }
+    print("Missing module: "); print(name); print("\n");
+    return nullptr;
+}
 struct Process {
     Word base, state[21];
     Word* page(unsigned i) const { return reinterpret_cast<Word*>(base + i * 4096); }
-    bool create(const unsigned char* code, const unsigned char* end, bool private_page) {
-        if (Word(end) - Word(code) > 4096) return false;
+    bool create(const limine_file* file, bool private_page) {
+        if (!file) return false;
+        const auto* code = static_cast<const unsigned char*>(file->address) + 12;
         base = pages.take(8, 1, true);
         if (!base) return false;
         auto phys = pages.physical(base);
@@ -22,7 +58,7 @@ struct Process {
         page(3)[1] = (phys + 20480) | 7;
         page(3)[3] = (phys + 24576) | 7;
         if (private_page) page(3)[6] = (phys + 28672) | 7;
-        for (unsigned i = 0; i < Word(end)-Word(code); ++i)
+        for (unsigned i = 0; i < file->size - 12; ++i)
             reinterpret_cast<unsigned char*>(page(4))[i] = code[i];
         for (auto& reg : state) reg = 0;
         state[16] = 0x400000;
@@ -107,8 +143,11 @@ void isolate() {
     auto before = pages.remaining();
     rejected = false;
     inbox[0] = inbox[1] = {};
-    bool ok = proc[0].create(client, client_end, false) &&
-              proc[1].create(server, server_end, true) &&
+    const auto* client = program("client");
+    const auto* server = program("server");
+    if (!client || !server) return;
+    bool ok = proc[0].create(client, false) &&
+              proc[1].create(server, true) &&
               resume(0) == Stop::yielded && rejected &&
               resume(1) == Stop::yielded && resume(0) == Stop::fault &&
               resume(1) == Stop::exited && !inbox[0].full && !inbox[1].full;

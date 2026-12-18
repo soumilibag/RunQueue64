@@ -49,7 +49,9 @@ at `0x400000`, private writable data at `0x401000` and a stack at
 `0x403000`. Only the server maps `0x406000`. The TSS supplies a separate
 kernel stack for transitions from ring 3.
 
-The [two embedded programs](../kernel/user/programs.S) use interrupt 52.
+The [client and server programs](../apps) load as separate Limine modules and use interrupt 52.
+Before allocating either address space, the kernel checks both format identifiers,
+payload lengths and CRC-32 checksums. These checks detect accidental corruption.
 RAX selects exit, send, receive or yield. Send and receive accept an aligned
 eight-byte word wholly inside the data page at RDI. A full destination or
 empty inbox returns an error. The kernel validates the address and copies
