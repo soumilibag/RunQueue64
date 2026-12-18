@@ -1,14 +1,7 @@
 #pragma once
 #include "../scheduler/jobs.hpp"
 
-// Single CPU only. A parked job resumes with IF clear, then restores its
-// original flags. Other jobs run with their own saved interrupt state.
-class InterruptGuard {
-    Word flags;
-public:
-    InterruptGuard() { asm volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory"); }
-    ~InterruptGuard() { asm volatile("push %0; popfq" :: "r"(flags) : "memory", "cc"); }
-};
+#include "../arch/interrupt_guard.hpp"
 
 class WaitQueue {
     // Each of the eight jobs can be parked on at most one queue at a time.
