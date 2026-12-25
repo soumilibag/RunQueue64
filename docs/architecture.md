@@ -15,6 +15,14 @@ continuations. This lets the allocator reject partial, joined and repeated
 frees before it changes the map. Alignment uses physical frame numbers.
 Allocation scans for the first suitable run and optionally clears it.
 
+Worker and job [stacks](../kernel/memory/stacks.cpp) are single frames mapped
+in a private window of the upper half, each above an unmapped guard page.
+An overflow faults on the guard. The CPU cannot push that fault onto the
+exhausted stack and raises a double fault, which has its own stack through
+the TSS interrupt stack table. The report names the slot and the call chain.
+The compiler rejects kernel functions with frames above 1 KiB, so a single
+call cannot step over the guard. The boot and trap stacks have no guard.
+
 A separate [16 KiB heap](../kernel/memory/heap.hpp) stores small objects.
 It tracks 16-byte units with external length metadata. The shell creates
 and reaps jobs with interrupts masked. A job cannot reclaim its own stack
@@ -36,7 +44,8 @@ One virtual CPU runs one experiment at a time.
 | 52 | Enter the ring 3 message and control interface |
 
 The scheduling benchmark has three fixed workers. The [job scheduler](../kernel/scheduler/jobs.hpp)
-has a separate eight-job limit and an idle stack. Its [synchronization primitives](../kernel/ipc/sync.hpp)
+runs up to eight jobs plus an idle stack. Both use the same
+[policy code](../kernel/scheduler/policy.hpp), selected at run time. Its [synchronization primitives](../kernel/ipc/sync.hpp)
 mask interrupts while changing wait queues. Each waiter resumes with its
 own interrupt state. An exit while holding a mutex or a batch with every
 job parked ends the run with an error. Wait queues discard stale job IDs

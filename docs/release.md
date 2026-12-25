@@ -1,4 +1,4 @@
-# RunQueue64 0.1.0
+# RunQueue64 0.2.0
 
 This release targets a single x86-64 CPU in QEMU with legacy BIOS or OVMF.
 The ISO contains the kernel, Limine bootloader and both user programs.

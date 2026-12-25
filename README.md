@@ -31,7 +31,7 @@ archive and verifies its SHA-256 digest. The BIOS and UEFI image is
 | F4 | Run both experiments again and redraw |
 | `help` | List the shell commands |
 
-Follow the [two-minute demo](docs/demo.md) for a guided tour.
+Follow the [three-minute demo](docs/demo.md) for a guided tour.
 
 ## What does a faster wake-up cost?
 
@@ -54,12 +54,31 @@ Fixed priority gives the first compute worker twice as many turns as the
 second. The adaptive policy preserves the order of waiting workers across
 wake-ups. [Reproduce the comparison and examine the limits](docs/benchmarks.md).
 
+## Does it hold up with real jobs?
+
+`mix 8` runs six compute jobs and two interactive jobs through the kernel
+job scheduler under each policy. Interactive jobs run a short burst and
+sleep, so they give up the CPU in the middle of a tick.
+
+| Policy | Wake-up wait, 30 wakes | Longest compute wait | Compute jobs finish |
+| --- | ---: | ---: | ---: |
+| Round robin | 60 ticks | 5 ticks | tick 120 |
+| Fixed priority | 0 ticks | 65 ticks | ticks 90 to 120 |
+| Multilevel feedback | 40 ticks | 9 ticks | ticks 110 to 120 |
+| Adaptive | 0 ticks | 5 ticks | tick 120 |
+
+Fixed priority also answers every wake-up at once, but one compute job
+waits 65 ticks for its turn. The adaptive policy never lets a runnable job
+wait more than N ticks in a group of N. The kernel checks that bound on every run.
+
 ## Other experiments
 
 | Command | What it exercises |
 | --- | --- |
 | `bench`, `trace` | Timer-driven round robin and adaptive dispatch, including a 12-decision trace |
 | `priority`, `mlfq` | Fixed priorities and three feedback levels |
+| `mix 2..8` | Compute and interactive jobs under all four policies |
+| `policy [name]` | Choose `rr`, `adaptive`, `priority` or `mlfq` for `jobs` and `sync` |
 | `latency` | P50, P95, P99 and maximum delay for a deterministic replay |
 | `mem`, `pages`, `heap` | Frame counts, aligned allocation, zeroing, invalid frees and heap capacity |
 | `jobs 8` | Create one to eight jobs, block on timers, exit and reclaim memory |
@@ -76,14 +95,14 @@ reclaims both address spaces. This exercise requires CPU support for NX.
 
 ## Verification
 
-Run `make package` to create `build/release/runqueue64-0.1.0.tar.gz` with
+Run `make package` to create `build/release/runqueue64-0.2.0.tar.gz` with
 the bootable ISO, matching debug ELF, checksums and [run instructions](docs/release.md).
 
 ```sh
 make test                # Host checks and BIOS console session
 make test-uefi           # Same console checks with OVMF
 make test-display        # QEMU keyboard events and framebuffer captures
-make test-fault          # Separate diagnostic ISO with a deliberate invalid opcode
+make -j2 test-fault      # Diagnostic ISOs with an invalid opcode and a stack overflow
 make test-modules        # ISO contents, invalid modules and guest fault recovery
 make sanitize            # Host allocator and policy tests with ASan and UBSan
 make stress              # Four firmware and memory configurations

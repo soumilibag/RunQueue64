@@ -20,7 +20,40 @@ explains the 30 / 15 split. A separate continuous-input test exposed
 another corner case. When two workers become ready at tick 0, postponing
 both until tick 3 forces one to wait until tick 4. The adaptive policy
 now selects the oldest worker after three ticks or when two workers have
-each waited two ticks. The tested bound applies to this three-worker model.
+each waited two ticks. This is the three-task case of the rule below.
+
+## Mixed kernel jobs
+
+`mix N` starts N kernel jobs with their own stacks. One is interactive, or
+two when N is at least six. Each compute job runs until the timer has charged
+it 20 ticks. Each interactive job repeats a short burst and a four-tick sleep
+15 times. The next sleep starts only after the previous burst was served, so
+a slow policy also receives its requests later. Results for `mix 8`:
+
+| Policy | Wake-up wait, 30 wakes | Longest compute wait | Compute jobs finish |
+| --- | ---: | ---: | ---: |
+| Round robin | 60 ticks | 5 ticks | tick 120 |
+| Fixed priority | 0 ticks | 65 ticks | ticks 90 to 120 |
+| Multilevel feedback | 40 ticks | 9 ticks | ticks 110 to 120 |
+| Adaptive | 0 ticks | 5 ticks | tick 120 |
+
+![Console output of mix 8 under all four policies](mix.png)
+
+In the console, `input_max` also includes the first dispatch of each
+interactive job, which is not a wake-up. `wake_wait` excludes it.
+
+Under fixed priority, compute jobs share one rank and the scan restarts
+after the last interactive job, so the first ones are favored. Under MLFQ,
+the boost every 16 ticks returns compute jobs to the top level, where they
+compete with wake-ups.
+
+The adaptive policy dispatches a waking job first unless that could make a
+runnable job wait more than N ticks. A job with k older ones ahead of it
+needs k further ticks, so the policy falls back to oldest first as soon as
+its wait plus k reaches N. The [host test](../tests/policy.cpp) checks the
+bound for one to eight tasks with random blocking, sleeping and wake-ups.
+Equal waits do not imply equal throughput: ticks are charged to whichever
+job the timer interrupts, so short bursts are not charged.
 
 ## Latency replay
 
