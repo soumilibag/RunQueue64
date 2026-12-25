@@ -4,7 +4,7 @@ rev := aad3edd370955449717a334f0289dee10e2c5f01
 sha := 9c23ca261778cbe015041c02220ce26f45e05f38fe3e0c9913be71961f9023e5
 flags := -Ikernel -fno-omit-frame-pointer -fno-optimize-sibling-calls -std=c++20 -Wall -Wextra -Werror -O2 -g -ffreestanding -fno-exceptions \
          -fno-rtti -fno-stack-protector -fno-pie -mno-red-zone -mcmodel=kernel \
-         -mgeneral-regs-only -Ibuild/limine
+         -mgeneral-regs-only -Wframe-larger-than=1024 -Ibuild/limine
 ram ?= 128M
 qemu = qemu-system-x86_64 -m $(ram) -display none -serial stdio -monitor none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=1 -cdrom build/runqueue64.iso
 
@@ -57,12 +57,15 @@ gui: all
 test-display: all
 	timeout 75 python3 tests/display.py
 
-test-fault: all
-	mkdir -p build/probe
-	cp build/iso/* build/probe/
-	echo "    cmdline: fault-test" >> build/probe/limine.conf
-	xorriso -as mkisofs -quiet -b limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table -o build/probe.iso build/probe
-	python3 tests/fault.py $(subst runqueue64.iso,probe.iso,$(qemu))
+probes := probe-fault-test probe-stack-test
+.PHONY: $(probes)
+test-fault: $(probes)
+$(probes): probe-%: all
+	mkdir -p build/$@
+	cp build/iso/* build/$@/
+	echo "    cmdline: $*" >> build/$@/limine.conf
+	xorriso -as mkisofs -quiet -b limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table -o build/$@.iso build/$@
+	python3 tests/fault.py $* $(subst runqueue64.iso,$@.iso,$(qemu))
 
 .PHONY: test-policy
 test-policy: all

@@ -18,6 +18,12 @@ extern bool equal(const char*, const char*);
     asm volatile("ud2");
 }
 
+[[gnu::noinline]] static unsigned overflow_probe(unsigned depth) {
+    volatile unsigned char local[128];
+    local[0] = depth;
+    return depth == ~0u ? 0 : overflow_probe(depth + 1) + local[0];
+}
+
 constexpr unsigned port = 0x3f8;
 constinit PagePool pages{};
 constinit Heap heap{};
@@ -40,13 +46,21 @@ extern "C" [[noreturn]] void start() {
         print("Cannot initialize physical memory\n");
         for (;;) asm volatile("hlt");
     }
+    if (!stacks::init(hhdm.response->offset)) {
+        print("Cannot map kernel stacks\n");
+        for (;;) asm volatile("hlt");
+    }
     print("\033[96mRunQueue64\033[0m  /  x86_64  /  preemptive lab\nType help for commands.\n");
 
     event("Physical memory regions indexed");
     screen::init(display.response && display.response->framebuffer_count ?
                  display.response->framebuffers[0] : nullptr);
-    if (image.response && image.response->kernel_file->cmdline &&
-        equal(image.response->kernel_file->cmdline, "fault-test")) diagnostic_probe();
+    if (image.response && image.response->kernel_file->cmdline) {
+        const char* probe = image.response->kernel_file->cmdline;
+        if (equal(probe, "fault-test")) diagnostic_probe();
+        if (equal(probe, "stack-test") &&
+            jobs.spawn(heap, pages, [](unsigned id) { overflow_probe(id); })) jobs.run();
+    }
     experiment(false, false, true);
     experiment(true, false, true);
     event("Timer capture complete");

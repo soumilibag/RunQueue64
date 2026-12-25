@@ -58,9 +58,9 @@ void capture(Policy policy, bool trace, bool quiet) {
     Word bases[3];
     void (*entries[])() = {worker<0>, worker<1>, worker<2>};
     for (unsigned i = 0; i < 3; ++i) {
-        bases[i] = pages.take();
+        bases[i] = stacks::take(pages);
         if (!bases[i]) {
-            while (i) pages.release(bases[--i]);
+            while (i) stacks::release(pages, bases[--i]);
             print("No stack pages\n");
             return;
         }
@@ -96,7 +96,7 @@ void capture(Policy policy, bool trace, bool quiet) {
         }
     }
     for (auto base : bases) {
-        if (!pages.release(base)) print("Page release failed\n");
+        if (!stacks::release(pages, base)) print("Page release failed\n");
     }
 }
 

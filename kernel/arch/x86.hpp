@@ -38,17 +38,22 @@ extern "C" void timer(), launch(), block_task(), exit_task(), park_task(), user_
 extern "C" void (*faults[])();
 
 inline void init() {
-    // Long-mode TSS with one ring-zero stack and no I/O permission bitmap.
+    // Long-mode TSS with a ring-zero stack, a double-fault stack and no I/O permission bitmap.
     struct [[gnu::packed]] Tss {
         uint32_t reserved;
-        uint64_t rsp0;
-        uint8_t rest[90];
+        uint64_t rsp0, rsp1, rsp2, reserved_low;
+        uint64_t ist[7];
+        uint8_t reserved_high[10];
         uint16_t io;
     };
     static_assert(sizeof(Tss) == 104);
     static Tss tss{};
     alignas(16) static uint8_t trap_stack[16384];
     tss.rsp0 = uintptr_t(trap_stack + sizeof(trap_stack));
+    // A fault on an exhausted stack cannot push its frame there. The double
+    // fault that follows switches to this stack unconditionally.
+    alignas(16) static uint8_t double_fault_stack[8192];
+    tss.ist[0] = uintptr_t(double_fault_stack + sizeof(double_fault_stack));
     tss.io = sizeof(tss);
     static uint64_t gdt[] = {0, 0x00af9b000000ffff, 0x00cf93000000ffff,
                              0x00cff3000000ffff, 0x00affb000000ffff, 0, 0};
@@ -61,6 +66,7 @@ inline void init() {
         idt[i] = {uint16_t(addr), 8, 0, 0x8e, uint16_t(addr >> 16), uint32_t(addr >> 32), 0};
     };
     for (unsigned i = 0; i < 32; ++i) gate(i, faults[i]);
+    idt[8].ist = 1;
     gate(32, timer);
     gate(48, launch);
     gate(49, block_task);

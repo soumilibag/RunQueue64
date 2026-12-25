@@ -1,5 +1,6 @@
 #pragma once
 #include "../memory/pages.hpp"
+#include "../memory/stacks.hpp"
 #include "../memory/heap.hpp"
 #include "policy.hpp"
 #include <new>
@@ -88,7 +89,7 @@ public:
         if (count == max_tasks || started || !entry) return false;
         void* storage = heap.take(sizeof(Job));
         if (!storage) return false;
-        auto page = pages.take();
+        auto page = stacks::take(pages);
         if (!page) {
             heap.release(storage);
             return false;
@@ -184,7 +185,7 @@ public:
         while (count) {
             auto* job = list[--count];
             list[count] = nullptr;
-            ok &= pages.release(job->page);
+            ok &= stacks::release(pages, job->page);
             job->~Job();
             ok &= heap.release(job);
         }

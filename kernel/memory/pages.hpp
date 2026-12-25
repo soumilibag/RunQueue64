@@ -44,6 +44,7 @@ public:
     uintptr_t capacity() const { return total; }
     uintptr_t remaining() const { return available; }
     uintptr_t physical(uintptr_t address) const { return address - offset; }
+    uintptr_t direct(uintptr_t physical_address) const { return physical_address + offset; }
 
     uintptr_t take(uintptr_t n = 1, uintptr_t align_frames = 1, bool zero = false) {
         InterruptGuard guard;
