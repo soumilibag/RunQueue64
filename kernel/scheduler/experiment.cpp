@@ -1,10 +1,10 @@
 #include "kernel.hpp"
 #include "latency.hpp"
 Word* shell;
-Task tasks[3];
+constinit Task tasks[3]{};
 unsigned active, tick;
 static Policy selected;
-static Feedback queues;
+static constinit PolicyQueue queues{};
 constexpr unsigned duration = 60;
 constexpr const char* names[] = {"cpu-a", "cpu-b", "input"};
 volatile Word counters[3];
@@ -32,12 +32,13 @@ extern "C" Word* dispatch(Word* frame) {
         auto& last = tasks[active];
         last.stack = frame;
         ++last.runs;
+        queues.charge(active, last.woke);
         ++tick;
         // One synthetic input request at ticks 1,5,9,... under both policies.
         last.ready_at = active == 2 ? last.ready_at + 4 : tick;
         if (tick == duration) return shell;
     }
-    auto choice = queues.pick(tasks, (active + 1) % 3, tick, selected);
+    auto choice = queues.pick(tasks, 3, (active + 1) % 3, tick, selected);
     active = choice.index;
     auto& task = tasks[active];
     unsigned waited = tick - task.ready_at;
@@ -51,10 +52,9 @@ void experiment(bool adapt, bool trace, bool quiet) {
 }
 
 void capture(Policy policy, bool trace, bool quiet) {
-    constexpr const char* labels[] = {"Round robin", "Adaptive", "Priority", "MLFQ"};
     selected = policy;
     queues = {};
-    if (!quiet) { print(labels[unsigned(policy)]); print("\n"); }
+    if (!quiet) { print(policy_names[unsigned(policy)]); print("\n"); }
     Word bases[3];
     void (*entries[])() = {worker<0>, worker<1>, worker<2>};
     for (unsigned i = 0; i < 3; ++i) {
@@ -66,7 +66,7 @@ void capture(Policy policy, bool trace, bool quiet) {
         }
         counters[i] = 0;
         auto* frame = initial_stack(bases[i], entries[i]);
-        tasks[i] = {frame, unsigned(i == 2), 0, 0, i == 2};
+        tasks[i] = {frame, unsigned(i == 2), 0, 0, i == 2, i == 2 ? 0u : 1u};
     }
     asm volatile("int $48" ::: "memory");
     // Keep serial output off the timer path so tracing cannot slow a slice.

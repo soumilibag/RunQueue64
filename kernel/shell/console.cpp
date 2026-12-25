@@ -22,7 +22,7 @@ bool equal(const char* a, const char* b) {
 
 
 void execute(const char* cmd) {
-    if (equal(cmd, "help")) print("home compare console log stack break isolate mem pages heap jobs 1..8\nsync latency bench trace priority mlfq halt\n");
+    if (equal(cmd, "help")) print("home compare console log stack break isolate mem pages heap jobs 1..8\nmix 2..8 policy [rr adaptive priority mlfq] sync latency bench trace priority mlfq halt\n");
     else if (equal(cmd, "break")) asm volatile("int3" ::: "memory");
     else if (equal(cmd, "priority")) capture(Policy::priority, true, false);
     else if (equal(cmd, "mlfq")) capture(Policy::mlfq, true, false);
@@ -34,6 +34,16 @@ void execute(const char* cmd) {
     else if (equal(cmd, "console")) screen::view(2);
     else if (equal(cmd, "latency")) latency();
     else if (equal(cmd, "sync")) sync_test();
+    else if (cmd[0]=='m' && cmd[1]=='i' && cmd[2]=='x' && cmd[3]==' ') {
+        if (cmd[4] < '2' || cmd[4] > '8' || cmd[5]) print("Usage: mix 2..8\n");
+        else mixed(cmd[4] - '0');
+    }
+    else if (equal(cmd, "policy") || equal(cmd, "policy rr") || equal(cmd, "policy adaptive") ||
+             equal(cmd, "policy priority") || equal(cmd, "policy mlfq")) {
+        if (cmd[6]) jobs.policy = cmd[7]=='r' ? Policy::round_robin : cmd[7]=='a' ? Policy::adaptive :
+                                  cmd[7]=='p' ? Policy::priority : Policy::mlfq;
+        print("Job policy: "); print(policy_names[unsigned(jobs.policy)]); print("\n");
+    }
     else if (equal(cmd, "heap")) {
         number(heap.available()); print(" bytes free in kernel heap\n");
     } else if (cmd[0]=='j' && cmd[1]=='o' && cmd[2]=='b' && cmd[3]=='s' && cmd[4]==' ') {

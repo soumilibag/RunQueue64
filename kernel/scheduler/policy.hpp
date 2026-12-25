@@ -6,66 +6,85 @@ struct Task {
     unsigned runs;
     unsigned max_wait;
     bool woke;
+    unsigned priority = 1; // Lower values run first.
+    bool parked = false;
 };
+constexpr unsigned max_tasks = 8;
 
 enum class Reason { rotation, wakeup, aging, longest_wait, priority, feedback };
 struct Choice {
-    unsigned index;
+    unsigned index; // Equal to the task count when nothing is runnable.
     Reason reason;
 };
 
-inline Choice choose(const Task (&tasks)[3], unsigned next, unsigned now, bool adaptive) {
-    unsigned first = 3, oldest = 3, awake = 3;
-    unsigned near_limit = 0;
-    for (unsigned offset = 0; offset < 3; ++offset) {
-        unsigned i = (next + offset) % 3;
-        if (tasks[i].ready_at > now) continue;
-        if (now - tasks[i].ready_at >= 2) ++near_limit;
-        if (first == 3) first = i;
-        if (awake == 3 && tasks[i].woke) awake = i;
-        if (oldest == 3 || tasks[i].ready_at < tasks[oldest].ready_at) oldest = i;
-    }
-    // Two compute workers are always runnable. If both reach two ticks
-    // together, dispatch one now. Only one can run at the three-tick limit.
-    if (adaptive && (near_limit >= 2 || now - tasks[oldest].ready_at >= 3))
-        return {oldest, Reason::aging};
-    if (adaptive && awake != 3) return {awake, Reason::wakeup};
-    // Restarting rotation after every periodic input favors its neighbor.
-    // Preserve CPU service order across wake-ups, rotating only on ties.
-    if (adaptive) return {oldest, Reason::longest_wait};
-    return {first, Reason::rotation};
+inline bool runnable(const Task& task, unsigned now) {
+    return !task.parked && task.ready_at <= now;
 }
 
+inline Choice choose(const Task* tasks, unsigned count, unsigned next, unsigned now, bool adaptive) {
+    unsigned first = count, oldest = count, awake = count;
+    unsigned ages[max_tasks + 1]{};
+    for (unsigned offset = 0; offset < count; ++offset) {
+        unsigned i = (next + offset) % count;
+        if (!runnable(tasks[i], now)) continue;
+        unsigned waited = now - tasks[i].ready_at;
+        ++ages[waited < count ? waited : count];
+        if (first == count) first = i;
+        if (awake == count && tasks[i].woke) awake = i;
+        if (oldest == count || tasks[i].ready_at < tasks[oldest].ready_at) oldest = i;
+    }
+    if (first == count || !adaptive) return {first, Reason::rotation};
+    // No runnable task may wait more than `count` ticks. The task with k
+    // older ones ahead of it needs k further ticks, so a wake-up may jump
+    // the line only while wait + k < count holds for every task.
+    unsigned older = 0;
+    for (unsigned waited = count; waited; --waited) {
+        older += ages[waited];
+        if (ages[waited] && waited + older > count) return {oldest, Reason::aging};
+    }
+    if (awake != count) return {awake, Reason::wakeup};
+    // Restarting rotation after every periodic input favors its neighbor.
+    // Preserve CPU service order across wake-ups, rotating only on ties.
+    return {oldest, Reason::longest_wait};
+}
 
 enum class Policy { round_robin, adaptive, priority, mlfq };
+constexpr const char* policy_names[] = {"Round robin", "Adaptive", "Priority", "MLFQ"};
 
-class Feedback {
-    unsigned level[3]{}, spent[3]{};
+// Selects a task under any policy and keeps the multilevel feedback state.
+class PolicyQueue {
+    unsigned level[max_tasks]{}, spent[max_tasks]{};
+    unsigned boosted = 0;
 public:
-    Choice pick(const Task (&tasks)[3], unsigned next, unsigned now, Policy policy) {
+    // Report how the last slice ended. A task that blocks returns to the top
+    // level. Others use allotments of one and two ticks before moving down.
+    void charge(unsigned id, bool blocked) {
+        if (blocked) level[id] = spent[id] = 0;
+        else if (level[id] < 2 && ++spent[id] == (1u << level[id])) {
+            ++level[id];
+            spent[id] = 0;
+        }
+    }
+
+    Choice pick(const Task* tasks, unsigned count, unsigned next, unsigned now, Policy policy) {
         if (policy == Policy::round_robin || policy == Policy::adaptive)
-            return choose(tasks, next, now, policy == Policy::adaptive);
-        // Queue order is implicit for three tasks. A periodic boost prevents
-        // low-level workers from waiting indefinitely under sustained input.
-        if (now % 16 == 0) *this = {};
-        unsigned winner = 3, best = 4;
-        for (unsigned j = 0; j < 3; ++j) {
-            unsigned i = (j + next) % 3;
-            if (tasks[i].ready_at > now) continue;
-            unsigned rank = policy == Policy::priority ? (i == 2 ? 0 : 1) : level[i];
+            return choose(tasks, count, next, now, policy == Policy::adaptive);
+        // A periodic boost prevents low-level workers from waiting
+        // indefinitely under sustained input.
+        if (now - boosted >= 16) {
+            *this = {};
+            boosted = now;
+        }
+        unsigned winner = count, best = ~0u;
+        for (unsigned j = 0; j < count; ++j) {
+            unsigned i = (j + next) % count;
+            if (!runnable(tasks[i], now)) continue;
+            unsigned rank = policy == Policy::priority ? tasks[i].priority : level[i];
             if (rank < best) {
                 best = rank;
                 winner = i;
             }
         }
-        if (policy == Policy::priority) return {winner, Reason::priority};
-        // The input worker blocks after a single tick. CPU workers consume
-        // allotments of one and two ticks before moving down a level.
-        if (winner == 2) level[winner] = spent[winner] = 0;
-        else if (best < 2 && ++spent[winner] == (1u << best)) {
-            ++level[winner];
-            spent[winner] = 0;
-        }
-        return {winner, Reason::feedback};
+        return {winner, policy == Policy::priority ? Reason::priority : Reason::feedback};
     }
 };

@@ -31,7 +31,7 @@ inline bool replay(bool adaptive, Histogram& input, Histogram& compute) {
     tasks[2].woke = true;
     unsigned next = 0;
     for (unsigned tick = 0; tick < 4000; ++tick) {
-        unsigned id = choose(tasks, next, tick, adaptive).index;
+        unsigned id = choose(tasks, 3, next, tick, adaptive).index;
         Task& t = tasks[id];
         if (!(id == 2 ? input : compute).add(tick - t.ready_at)) return false;
         t.ready_at = id == 2 ? t.ready_at + 4 : tick + 1;

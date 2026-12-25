@@ -13,6 +13,7 @@ struct Event {
 void experiment(bool adapt, bool trace, bool quiet = false);
 void capture(Policy, bool trace, bool quiet);
 void latency();
+void mixed(unsigned count);
 void sync_test();
 void isolate();
 namespace users {

@@ -36,6 +36,18 @@ def cases():
     yield b"x" * 80, b"Unknown command"
     for size in (1, 8, 8):
         yield f"jobs {size}".encode(), b"resources reclaimed"
+    for invalid in (b"mix 1", b"mix 9", b"mix 88", b"mix "):
+        yield invalid, b"Usage: mix"
+    yield b"policy fifo", b"Unknown command"
+    for size in (2, 4, 8):
+        yield f"mix {size}".encode(), b"Mixed workload verified"
+    # Locks, queues and job recovery must not depend on the dispatch order.
+    for name, label in ((b"adaptive", b"Adaptive"), (b"priority", b"Priority"),
+                        (b"mlfq", b"MLFQ"), (b"rr", b"Round robin")):
+        yield b"policy " + name, b"Job policy: " + label
+        yield b"sync", b"handoff verified"
+        yield b"jobs 8", b"resources reclaimed"
+    yield b"policy", b"Job policy: Round robin"
     for i in range(2 + rounds):
         if i >= 2:
             yield f"jobs {(i - 2) % 8 + 1}".encode(), b"resources reclaimed"
@@ -91,6 +103,13 @@ with subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIP
                 totals = re.findall(rb"runs=(\d+) max_wait=(\d+) iterations=(\d+)", output)
                 assert len(totals) == 3 and all(int(r[2]) for r in totals)
                 assert sum(int(r[0]) for r in totals) == 60 and int(totals[2][0]) == 15
+            if expected == b"Mixed workload verified":
+                size = int(command.split()[1])
+                rows = {name: [int(v) for v in values] for name, *values in re.findall(
+                    rb"(?m)^(.+?) wakes=(\d+) wake_wait=(\d+) input_max=(\d+) compute_max=(\d+)", output)}
+                assert len(rows) == 4, output
+                assert max(rows[b"Adaptive"][2:]) <= size
+                assert rows[b"Adaptive"][1] <= rows[b"Round robin"][1], output
             if command == b"trace":
                 assert re.findall(rb"(?m)^(\d+)  ", output) == [str(i).encode() for i in range(12)]
             if command == b"latency":

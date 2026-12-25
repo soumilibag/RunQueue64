@@ -1,6 +1,7 @@
 #pragma once
 #include "../memory/pages.hpp"
 #include "../memory/heap.hpp"
+#include "policy.hpp"
 #include <new>
 
 using Word = unsigned long;
@@ -19,18 +20,23 @@ inline Word* initial_stack(Word base, void (*entry)()) {
 }
 
 class Jobs {
+public:
+    struct Stats { unsigned wakes = 0, wake_wait = 0, max_wait = 0; };
+private:
     struct Job {
         Word page;
-        Word* stack;
         unsigned id;
         void (*entry)(unsigned);
-        unsigned wake = 0;
         unsigned sleeps = 0;
         unsigned locks = 0;
         bool done = false;
-        bool blocked = false;
+        Stats stats{};
     };
-    Job* list[8]{};
+    Job* list[max_tasks]{};
+    // Scheduling state lives apart from the heap records so every policy
+    // sees the same task layout as the timer experiment.
+    Task tasks[max_tasks]{};
+    PolicyQueue queues{};
     unsigned count = 0, current = 0, remaining = 0;
     Word* caller = nullptr;
     alignas(16) unsigned char idle_page[4096]{};
@@ -49,6 +55,7 @@ class Jobs {
 public:
     unsigned ticks = 0;
     bool running = false;
+    Policy policy = Policy::round_robin;
 
     static void sleep(unsigned delay) {
         asm volatile("int $49" :: "D"(delay) : "memory");
@@ -58,19 +65,27 @@ public:
     }
     unsigned self() const { return current; }
     Word generation() const { return batch; }
+    const Stats& stats(unsigned id) const { return list[id]->stats; }
+    // Full ticks charged to a job. The timer changes this behind its back.
+    unsigned slices(unsigned id) const {
+        return static_cast<const volatile unsigned&>(tasks[id].runs);
+    }
     void acquired() { ++list[current]->locks; }
     void released() { --list[current]->locks; }
     // Wait-queue callers mask interrupts before publishing the waiter.
     void park() { asm volatile("int $51" ::: "memory"); }
     bool wake(unsigned id) {
-        if (!running || id >= 8 || id >= count || !list[id] || list[id]->done || !list[id]->blocked)
+        if (!running || id >= max_tasks || id >= count || !list[id] || list[id]->done || !tasks[id].parked)
             return false;
-        list[id]->blocked = false;
+        tasks[id].parked = false;
+        tasks[id].ready_at = ticks;
+        tasks[id].woke = true;
         return true;
     }
 
-    bool spawn(Heap& heap, PagePool& pages, void (*entry)(unsigned) = sleeper) {
-        if (count == 8 || started || !entry) return false;
+    bool spawn(Heap& heap, PagePool& pages, void (*entry)(unsigned) = sleeper,
+               unsigned priority = 1) {
+        if (count == max_tasks || started || !entry) return false;
         void* storage = heap.take(sizeof(Job));
         if (!storage) return false;
         auto page = pages.take();
@@ -79,8 +94,9 @@ public:
             return false;
         }
         auto* stack = initial_stack(page, reinterpret_cast<void(*)()>(start));
-        Job* job = new (storage) Job{page, stack, count, entry};
+        Job* job = new (storage) Job{page, count, entry};
         stack[10] = Word(job); // Saved RDI is the first function argument.
+        tasks[count] = {stack, 0, 0, 0, false, priority, false};
         list[count++] = job;
         return true;
     }
@@ -92,36 +108,55 @@ public:
             current = count;
             ticks = 0;
             remaining = count;
+            queues = {};
             idle_stack = initial_stack(Word(idle_page), idle);
         } else {
             if (cause == 1) ++ticks;
             if (current == count) idle_stack = frame;
             else {
                 Job& job = *list[current];
-                job.stack = frame;
-                if (cause == 2) {
-                    job.wake = ticks + unsigned(frame[10]);
+                Task& task = tasks[current];
+                task.stack = frame;
+                if (cause == 1) {
+                    task.ready_at = ticks;
+                    task.woke = false;
+                    ++task.runs;
+                    queues.charge(current, false);
+                } else if (cause == 2) {
+                    const unsigned delay = unsigned(frame[10]);
+                    task.ready_at = ticks + delay;
+                    task.woke = delay != 0;
                     ++job.sleeps;
+                    if (delay) queues.charge(current, true);
                 } else if (cause == 3) {
                     // Abandon the batch rather than expose partially updated data.
                     if (job.locks) return caller;
-                    job.done = true;
+                    job.done = task.parked = true;
                     if (!--remaining) return caller;
                 } else if (cause == 4) {
-                    job.blocked = true;
+                    task.parked = true;
+                    queues.charge(current, true);
                 }
             }
         }
-        if (current == count) current = count - 1;
-        for (unsigned n = 0; n < count; ++n) {
-            current = (current + 1) % count;
-            Job& job = *list[current];
-            if (!job.done && !job.blocked && job.wake <= ticks) return job.stack;
+        const unsigned next = current == count ? 0 : (current + 1) % count;
+        const auto choice = queues.pick(tasks, count, next, ticks, policy);
+        if (choice.index < count) {
+            current = choice.index;
+            const Task& task = tasks[current];
+            auto& stats = list[current]->stats;
+            const unsigned waited = ticks - task.ready_at;
+            if (waited > stats.max_wait) stats.max_wait = waited;
+            if (task.woke) {
+                ++stats.wakes;
+                stats.wake_wait += waited;
+            }
+            return task.stack;
         }
         // Without a pending timer wake, every remaining task is parked.
         bool sleeping = false;
         for (unsigned i = 0; i < count; ++i)
-            if (!list[i]->done && !list[i]->blocked) sleeping = true;
+            if (!tasks[i].parked) sleeping = true;
         if (!sleeping) return caller;
         current = count;
         return idle_stack;
