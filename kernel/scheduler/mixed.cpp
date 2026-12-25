@@ -60,7 +60,7 @@ bool run_mix(unsigned count, Policy policy) {
     field(" wake_wait=", wake_wait);
     field(" input_max=", input_max);
     field(" compute_max=", compute_max);
-    field(" compute_done=", first);
+    field(" done=", first);
     field("..", last);
     print("\n");
     return true;
