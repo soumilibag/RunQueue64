@@ -31,6 +31,8 @@ archive and verifies its SHA-256 digest. The BIOS and UEFI image is
 | F4 | Run both experiments again and redraw |
 | `help` | List the shell commands |
 
+Follow the [two-minute demo](docs/demo.md) for a guided tour.
+
 ## What does a faster wake-up cost?
 
 Two compute workers are always ready. A third worker models one tick of
